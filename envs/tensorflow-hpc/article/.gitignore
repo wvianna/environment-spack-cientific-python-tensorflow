@@ -16,6 +16,10 @@
 *.snm
 *.vrb
 
-# Artefatos de build: o PDF é regenerável a partir do .tex
-build/
-build/*.pdf
+# Artefatos de build: tudo é derivado do .tex, EXCETO o PDF final.
+# O PDF compilado é versionado de propósito, para que o artigo possa ser lido
+# sem exigir uma instalação LaTeX completa (o cluster não tem fontes T1 nem
+# brazil.ldf). A regra usa 'build/*' em vez de 'build/' porque o Git não
+# consegue reincluir arquivo dentro de diretório excluído.
+build/*
+!build/main.pdf

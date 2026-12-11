@@ -6,7 +6,7 @@ comparação controlada de desempenho entre CPU e GPU no cluster Escola de Sagre
 - **Autor:** William da Silva Vianna
 - **Título:** Ambiente Spack reproduzível com TensorFlow para comparação
   controlada de desempenho entre CPU e GPU em cluster HPC
-- **PDF:** `build/main.pdf` (21 páginas)
+- **PDF:** `build/main.pdf` (21 páginas, **versionado no Git**)
 
 ## Estrutura
 
@@ -28,7 +28,7 @@ article/
 │   ├── fig-loss.png       # curvas de perda
 │   ├── fig-acc.png        # curvas de acurácia
 │   └── fig-confusao.png   # matriz de confusão (cenário GPU)
-├── build/                 # PDF e artefatos de compilação (não versionado)
+├── build/                 # main.pdf (versionado) + temporários (ignorados)
 └── README.md
 ```
 
@@ -90,6 +90,31 @@ funciona; para reabilitar o `babel`, basta acrescentar
 | Entradas na bibliografia | 11 |
 | Páginas | 21 |
 | Overfull hbox | 1 residual de 0,71 pt (imperceptível) |
+| PDF no Git | sim — `build/main.pdf` |
+
+### Por que o PDF é versionado
+
+O PDF compilado é o **entregável legível** do artigo. Versioná-lo permite que
+qualquer pessoa leia o documento sem precisar de uma instalação LaTeX — que,
+neste cluster, é incompleta (sem `brazil.ldf`, `multirow`, `pgfplots` e sem as
+fontes T1).
+
+Os artefatos intermediários (`.aux`, `.log`, `.bbl`, `.fls`, `.fdb_latexmk`)
+continuam ignorados: são derivados e poluem o histórico. A regra usa
+`build/*` em vez de `build/` porque o Git não reinclui arquivo dentro de um
+diretório excluído:
+
+```gitignore
+build/*
+!build/main.pdf
+```
+
+Ao alterar qualquer `.tex` ou `.bib`, recompile antes de commitar, para que o
+PDF versionado não fique defasado:
+
+```bash
+latexmk -pdf -pdflatex=lualatex -interaction=nonstopmode -outdir=build main.tex
+```
 
 ## Integridade dos dados
 

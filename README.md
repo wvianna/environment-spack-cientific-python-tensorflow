@@ -1,8 +1,20 @@
 # environment-spack-cientific-python-tensorflow
 
-O projeto visa criar um ambiente SPACK para computação científica em Python com suporte a TensorFlow, utilizando a skill `spack-hpc-environment`, incluindo um estudo de caso didático para treinamento e validação de modelos de aprendizado de máquina.
+Coleção de **skills para agentes de IA** (GitHub Copilot, Claude Code e
+compatíveis com o formato `SKILL.md`). Cada skill empacota instruções, regras,
+templates e scripts para que o agente execute uma tarefa especializada com
+consistência.
 
-Coleção de **skills para agentes de IA** (GitHub Copilot, Claude Code e compatíveis com o formato `SKILL.md`). Cada skill empacota instruções, regras, templates e scripts para que o agente execute uma tarefa especializada com consistência.
+O foco do repositório é a **criação de ambientes HPC reproduzíveis guiada pela
+skill `spack-hpc-environment`**: a partir de uma necessidade científica, o agente
+faz o inventário somente leitura do cluster, reconcilia o que já existe com o que
+falta, declara o ambiente em `spack.yaml`, fixa a decisão em `spack.lock`, valida
+com evidência e entrega o handoff.
+
+O ambiente verificável que materializa esse processo é
+[`envs/tensorflow-hpc/`](envs/tensorflow-hpc/) — computação científica em Python
+com TensorFlow, suporte a GPU e um estudo de caso didático de aprendizado de
+máquina.
 
 Repositório: <https://github.com/wvianna/skills-agents>
 
@@ -12,8 +24,7 @@ Repositório: <https://github.com/wvianna/skills-agents>
 .github/skills/   # skills consumidas pelo GitHub Copilot (VS Code / GitHub)
 .agents/skills/   # skills consumidas por agentes que leem .agents/skills
 envs/             # ambientes construídos aplicando as skills
-  tensorflow-hpc/ #   Python + TensorFlow (CPU/GPU) + estudo de caso MNIST
-  sci-python/     #   documentação histórica do ambiente científico anterior
+  tensorflow-hpc/ #   Python + TensorFlow (CPU/GPU) + estudo de caso MNIST + artigo
 docs/             # memoriais de criação e relatórios de implementação
 images/           # imagens usadas na documentação
 ```
@@ -76,155 +87,82 @@ Consequência: uma skill em `.github/skills/` não é vista automaticamente por 
 
 O agente seleciona a skill pela `description` do frontmatter — descrições devem listar os gatilhos (palavras e situações) em que a skill deve ser acionada.
 
-## Ambiente anterior: computação científica em Python (`envs/sci-python`)
+## Criando um ambiente com a skill `spack-hpc-environment`
 
-> **Documentação histórica.** A pasta `envs/sci-python/` não faz parte desta
-> árvore de trabalho. O conteúdo abaixo é preservado como registro do método da
-> skill, não como ambiente instalado. O ambiente verificável deste repositório é
-> [`envs/tensorflow-hpc/`](envs/tensorflow-hpc/).
+O propósito deste repositório é que a criação de um ambiente HPC seja um
+**procedimento reproduzível**, não um conjunto de comandos memorizados. A skill
+`spack-hpc-environment` transforma uma necessidade científica em ambiente
+declarável, validado e documentado.
 
-Ambiente SPACK para computação científica python criado com a skill
-`spack-hpc-environment` (Desired State → inventário → reconciliação → instalação →
-validação → handoff).
+### O modelo de três estados
 
-Cluster Escola de Sagres, nó de login `mgt1`. As seções abaixo seguem a ordem do ciclo,
-e cada afirmação tem evidência anexada na pasta.
+Toda decisão exige explicitar três estados antes de instalar qualquer coisa:
 
-### 1. Desired State — conteúdo declarado (16 raízes, 217 specs)
-
-| Raiz | Versão | Variante relevante |
+| Estado | Conteúdo | Como é obtido |
 |---|---|---|
-| `python` | 3.11.7 | +shared |
-| `openblas` | 0.3.26 | `threads=openmp` |
-| `openmpi` | 5.0.3 | — |
-| `hdf5` | 1.14.5 | `+hl +mpi` |
-| `py-numpy` | 1.26.4 | `^openblas threads=openmp` |
-| `py-scipy` | 1.13.1 | `^openblas threads=openmp` |
-| `py-matplotlib` | 3.8.4 | `^openblas threads=openmp` |
-| `py-scikit-learn` | 1.5.2 | `^openblas threads=openmp` |
-| `py-sympy` | 1.13.0 | — |
-| `py-pandas` | 2.2.3 | — |
-| `py-h5py` | 3.12.1 | `+mpi` |
-| `py-mpi4py` | 3.1.5 | — |
-| `py-jupyterlab` | 4.0.1 | — |
-| `py-ipykernel` | 6.23.1 | — |
-| `py-jsonschema` | 4.17.3 | fixado para evitar a cadeia Rust |
-| `py-cupy` | 13.1.0 | `+cuda cuda_arch=86` |
+| **Desired State** | aplicação, bibliotecas, versões, compilador, paralelismo, CPU/GPU, reprodutibilidade | entrevista progressiva com o usuário |
+| **Observed State** | SO, CPU, memória, GPUs, scheduler, Spack, compiladores, pacotes instalados, externos, espaço, rede | inventário **somente leitura** |
+| **Reconciliation Plan** | o que reutilizar, o que declarar externo, o que compilar, o que validar | comparação explícita dos dois acima |
 
-Dependências puxadas automaticamente: `cudnn@8.8.1.3-11` e `cutensor@2.0.1.2` (binários NVIDIA), `cuda@11.8.0` e `nccl@2.22.3` reutilizados da árvore.
+A ordem de preferência da reconciliação é obrigatória — pular etapas produz
+instalação redundante:
 
-### 2. Inventário (Observed State) — contexto de infraestrutura
+1. reutilizar instalação Spack já presente e compatível (`spack find`);
+2. declarar externo o que a instituição já fornece (CUDA, MPI, BLAS);
+3. reutilizar *build cache* confiável;
+4. compilar apenas o que falta, com o mínimo de variantes.
 
-| Item | Valor |
-|---|---|
-| Nó de trabalho | `mgt1` (login/gerenciamento) |
-| SO / arquitetura | Rocky Linux 8.9, x86_64 |
-| CPU | AMD EPYC 7302, 64 CPUs lógicas, 2 NUMA, ~251 GiB |
-| GPU | 2 × NVIDIA A2 (compute capability 8.6), nó `pedro-alvares-cabral` |
-| Scheduler | Slurm 23.11.8 — partições `cpu` e `gpu` |
-| Spack | 0.23.1 em `/opt/software/spack` (institucional, somente leitura) |
-| Árvore gravável | `/home/william.vianna/spack` — 38 GB após a instalação |
-| Compilador | `gcc@8.5.0` (único registrado) |
-| Alvo | `target=zen` (AVX2) — o gcc 8.5 não aceita `znver2` |
+### As sete fases
 
-### 3. Reconciliação — reuso versus compilação
-
-Reconciliação aplicada na ordem da skill — reutilizar, externo, build cache, compilar o mínimo:
-
-| Categoria | Quantidade | Exemplos |
+| Fase | Objetivo | Artefato |
 |---|---|---|
-| Já existiam na árvore `~/spack` | 178 de 217 | python, openmpi, cuda, nccl, e a maior parte das dependências Python |
-| Compiladas nesta sessão | 36 | numpy, scipy, scikit-learn, matplotlib (por causa do BLAS OpenMP), `hdf5+hl`, pandas, h5py, jupyterlab, cupy |
-| Externas | 3 | `node-js@18.18.2` e `npm@9.8.1` declarados no manifesto (`prefix: /usr`); `glibc@2.28` detectada automaticamente |
+| F0–F1 | contexto, limites e entrevista | Desired State registrado |
+| F2 | inventário somente leitura do cluster | `CLUSTER-INVENTORY.md` |
+| F3 | descoberta de pacotes, versões e variantes confirmadas | tabela de análise |
+| F4 | plano de reconciliação e Gate A1 | `PROJECT-STATUS.md` |
+| F5 | manifesto, concretização e instalação | `spack.yaml` + `spack.lock` |
+| F6 | validação com evidência por tecnologia | `VALIDATION-REPORT.md` |
+| F7 | encerramento e continuidade | `HANDOFF.md` |
 
-Medido por `mtimes` dos prefixos: 36 + 178 + 3 = 217 specs do lock.
+### Portões de aprovação
 
-Decisões que evitaram retrabalho:
+Nenhuma etapa avança sozinha: cada uma tem um portão (A1 planejamento,
+A2 preparação, A3 instalação, A4 validação operacional, A5 mudança de escopo), e
+uma aprovação **não** cobre a etapa seguinte. As aprovações ficam registradas em
+`INSTALLATION-LOG.md`.
 
-- `target=zen` preservou 34 GB de instalações já existentes (`linux-rocky8-zen`).
-- CUDA 11.8.0 da árvore foi preferido ao externo institucional 12.4.1, por já casar com cuDNN/NCCL e não exigir download novo.
-- Node.js e npm do sistema foram declarados externos, eliminando a compilação do Node que o JupyterLab 4 arrastaria.
-- `py-jsonschema@4.17.3` foi fixado para cortar a cadeia `py-maturin` → `py-rpds-py` (Rust).
+### Como acionar
 
-### 4. Instalação
+A skill é selecionada pela `description` do frontmatter. Basta descrever a
+necessidade funcional — o usuário não precisa saber o nome do pacote:
 
-```bash
-spack -e envs/sci-python concretize                      # login, gera o lock
-spack -e envs/sci-python install --only-concrete         # login, nunca em nó de cálculo
-```
+> "Preciso treinar redes neurais com TensorFlow neste cluster, usando CPU e GPU,
+> de forma reproduzível."
 
-- Executada no nó de login `mgt1`, na árvore gravável `~/spack`.
-- 217/217 specs instaladas, 0 erros; 36 compiladas nesta sessão.
-- View em `envs/sci-python/.spack-env/view`: 362 binários, 391 headers, 387 libs.
-- Duração: duas execuções — a primeira foi interrompida ao perder o terminal e a segunda
-  retomou sem recompilar o que já existia.
-- Log: `logs/install-2026-12-11.log`. Nada foi escrito em `/opt/software/spack`.
+O agente então executa o inventário, confirma versões no repositório Spack local,
+apresenta o plano e para no portão de aprovação. O produto final é sempre um
+ambiente com manifesto, *lock*, registros de validação e handoff — nunca apenas
+"um pacote instalado".
 
-### 5. Validação executada
+### Regras que evitam retrabalho
 
-| Escopo | Resultado | Evidência |
-|---|---|---|
-| Login (ativação, view, BLAS, OpenMP, imports, HDF5, JupyterLab) | 10 aprovados, 0 reprovados | `logs/validate-login.log` |
-| MPI 2 ranks (job `27243`, `vasco-da-gama`) | `size=2`, `allreduce=3` | `logs/slurm-cpu-27243.out` |
-| BLAS 1 → 4 threads | 0,0403 s → 0,0197 s (**2,05×**) | mesmo log |
-| cuPy em GPU (job `27238`) | **pendente** — nó com `gres/gpu=2` alocado por terceiros | — |
+- Concentrar o trabalho de concretização no nó de login; `spack concretize` e
+  `spack install` não rodam em nó de cálculo.
+- Versionar `spack.yaml` **e** `spack.lock`: o primeiro declara a intenção, o
+  segundo fixa a decisão.
+- Não escrever na árvore institucional; toda instalação vai para o espaço do
+  usuário.
+- Registrar desvios como `SPEC_DEVIATION-NNN`, com causa e impacto.
+- Não declarar `PASS` sem evidência executada.
 
-Total: 12 aprovados, 0 reprovados, 2 pendentes. Nenhum `PASS` foi registrado sem log.
+## Resultado concreto: TensorFlow no HPC (`envs/tensorflow-hpc`)
 
-### 6. Uso — ativação, jobs e reprodutibilidade
+O ambiente verificável deste repositório é o produto dessa skill: Python
+científico via Spack **mais** TensorFlow 2.18 com suporte a GPU, e um estudo de
+caso completo de classificação de dígitos no MNIST com comparação controlada
+CPU × GPU, no cluster Escola de Sagres.
 
-```bash
-# ativação interativa
-source "$(spack location -r)/share/spack/setup-env.sh"
-spack env activate -d envs/sci-python
-
-# em jobs: carrega a view sem chamar `spack spec` (proibido em nó de cálculo)
-source envs/sci-python/scripts/env-common.sh
-```
-
-Validação em Slurm:
-
-```bash
-sbatch envs/sci-python/jobs/validate-cpu.sbatch   # MPI + BLAS
-sbatch envs/sci-python/jobs/validate-gpu.sbatch   # cuPy
-```
-
-**Atenção — MPI:** use `mpirun -np N` dentro da alocação, não `srun`. O `openmpi@5.0.3` deste ambiente é `~internal-pmix` com `schedulers=none`, e o `srun` do cluster usa `--mpi=none`, o que abre N singletons (`size=1`). Forçar `--mpi=pmix_v5` trava o step até o time limit. MPI multi-nó não é suportado por este build.
-
-Reprodutibilidade (R3): `spack.yaml` e `spack.lock` versionados; a view é descartável.
-Em outro cluster, remova os externos `node-js`/`npm` do manifesto e reconcretize.
-
-### 7. Handoff — conteúdo da pasta
-
-| Arquivo | Papel |
-|---|---|
-| `spack.yaml` | intenção declarativa: specs, variantes, externos, view |
-| `spack.lock` | decisão concretizada — reprodutibilidade |
-| `CLUSTER-INVENTORY.md` | estado observado da infraestrutura, com nível de confiança |
-| `PROJECT-STATUS.md` | Desired/Observed State, reconciliação, ADRs e riscos |
-| `INSTALLATION-LOG.md` | comandos, gates A1–A5, erros e soluções, desvios |
-| `VALIDATION-REPORT.md` | testes, critérios, evidências e limitações |
-| `HANDOFF.md` | continuidade entre agentes e sessões |
-| `scripts/env-common.sh` | carrega a view em shells e jobs |
-| `jobs/*.sbatch` | validação CPU (MPI/BLAS) e GPU (cuPy) |
-
-### Limitações registradas
-
-- Alvo `zen` (AVX2): binários não são portáveis para CPUs sem AVX2 nem para arquiteturas diferentes.
-- `node-js`/`npm` são externos do sistema; em outro cluster é preciso removê-los e reconcretizar.
-- cuPy validado apenas em import e linkagem até a liberação do nó GPU.
-- Desempenho medido em nó compartilhado: números indicativos, não janela controlada.
-
-Documentação completa, com o raciocínio de cada decisão, em `envs/sci-python/`
-(quando o diretório estiver presente).
-
-## Ambiente TensorFlow no HPC (`envs/tensorflow-hpc`)
-
-Ambiente verificável deste repositório: Python científico via Spack **mais**
-TensorFlow 2.18 com suporte a GPU, e um estudo de caso completo de classificação
-de dígitos no MNIST com comparação controlada CPU × GPU.
-
-Cluster Escola de Sagres. O produto é o ambiente declarado (`spack.yaml` +
+O entregável não é "um pacote instalado": é o ambiente declarado (`spack.yaml` +
 `spack.lock` + `requirements.lock.txt`), os registros de validação e o handoff.
 
 | Item | Situação |
@@ -316,10 +254,17 @@ O artigo tem 21 páginas, 11 referências e traz três diagramas vetoriais em Ti
 figuras geradas a partir dos dados reais de execução. A Seção 3.3 apresenta, de
 forma breve, a *skill* `spack-hpc-environment` que conduziu a implementação.
 
+O **PDF compilado é versionado** — [`article/build/main.pdf`](envs/tensorflow-hpc/article/build/main.pdf)
+— para que o artigo possa ser lido sem instalação LaTeX completa:
+
 ```bash
 cd envs/tensorflow-hpc/article
 latexmk -pdf -pdflatex=lualatex -interaction=nonstopmode -outdir=build main.tex
 ```
+
+Os artefatos intermediários (`.aux`, `.log`, `.bbl`, `.fls`) continuam ignorados;
+apenas `build/main.pdf` é rastreado. Recompile antes de commitar para manter o PDF
+sincronizado com o `.tex`.
 
 O `article/check_numbers.py` confere automaticamente que cada número publicado
 confere com os artefatos medidos (`results/comparison/summary.json` e

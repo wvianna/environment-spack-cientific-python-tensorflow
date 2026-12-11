@@ -63,8 +63,10 @@ envs/*/.pytest_cache/
 envs/*/*.egg-info/
 
 # Artigos gerados pelos ambientes (produto da skill artigo-cientifico-latex).
-# O .tex, o .bib e as figuras são versionados; o build é regenerável.
-envs/*/article/build/
+# O .tex, o .bib, as figuras e o PDF COMPILADO são versionados; os temporários
+# de build são derivados e ignorados.
+envs/*/article/build/*
+!envs/*/article/build/main.pdf
 envs/*/article/*.bbl
 envs/*/article/*.blg
 envs/*/article/*.fls
