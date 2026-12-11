@@ -138,8 +138,8 @@ python check_numbers.py
 
 | Arquivo | Alteração |
 |---|---|
-| `README.md` | título/intro, descrição de `envs/`, seção nova de `tensorflow-hpc`, seção `sci-python` marcada como histórica, nome da skill corrigido |
-| `.gitignore` | regras para `envs/*/venv/`, `.spack-env/`, `logs/`, `results/*/`, `data/*.npz` e `envs/*/article/build/` |
+| `README.md` | foco em "como criar um ambiente com a skill"; seção histórica de `envs/sci-python` **removida**; estrutura e descrição de `envs/` atualizadas; artigo registrado |
+| `.gitignore` | regras para `envs/*/venv/`, `.spack-env/`, `logs/`, `results/*/`, `data/*.npz`; em `article/`, ignora `build/*` **exceto** `main.pdf` |
 | `HANDOFF.md` | este arquivo |
 | `envs/tensorflow-hpc/` | ambiente completo (código, jobs, testes, docs, registros) e artigo em `article/` |
 
@@ -152,8 +152,9 @@ python check_numbers.py
 | P-003 | Adicionar cabeçalho de licença nos `SKILL.md` | opcional, não solicitado |
 | P-004 | Executar os 11 cenários de `tests/scenarios/` da skill Slurm | comportamento agêntico; nenhum executado |
 | P-005 | Ampliar n dos experimentos, se necessário | n=3 já deu CV 0,37–2,31% |
-| P-006 | Submeter o artigo a congresso/periódico | PDF pronto; definir venue e adaptar template se necessário |
+| P-006 | Submeter o artigo a congresso/periódico | PDF pronto e versionado em `article/build/main.pdf`; definir venue e adaptar template se necessário |
 | P-007 | Adicionar DOI/URL das referências de conferência | `gamblin2015spack` e `yoo2003slurm` têm DOI; demais serão validados na submissão |
+| P-008 | Recompilar o PDF ao alterar `.tex`/`.bib` | `latexmk -pdf -pdflatex=lualatex -outdir=build main.tex` antes de commitar |
 
 ## 7. Notas para quem continuar
 
