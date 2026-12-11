@@ -1,0 +1,20 @@
+# Configuração do experimento MNIST.
+#
+# Fixe tudo que afeta o resultado. Alterar qualquer valor aqui invalida a
+# comparação direta entre execuções antigas e novas.
+seed: 1234
+epochs: 5
+batch_size: 128
+learning_rate: 0.001
+
+# Passos de aquecimento antes de medir: compilam o grafo e inicializam o
+# runtime CUDA. Sem eles, a época 1 absorveria esse custo e o speedup seria
+# artificialmente favorável a quem tem menos overhead de inicialização.
+warmup_batches: 20
+
+data_dir: data
+
+model:
+  conv_filters: [32, 64]
+  dense_units: 128
+  dropout: 0.3

@@ -1,0 +1,29 @@
+# Ambiente Spack — TensorFlow no HPC (Escola de Sagres)
+#
+# Estratégia (ADR-001):
+#   - Spack fornece a base científica (Python, NumPy/BLAS, Pandas, Matplotlib,
+#     Scikit-learn), reutilizando o que já existe na árvore ~/spack.
+#   - TensorFlow é instalado pelo wheel oficial (pip) em uma venv empilhada
+#     sobre a view deste ambiente. O wheel oficial já traz CUDA/cuDNN
+#     compatíveis; compilar py-tensorflow pelo Spack exigiria Bazel e horas de
+#     build (ver docs/SPACK-ENVIRONMENT.md).
+#
+# target=zen: reutiliza as 217 specs já instaladas em ~/spack (linux-rocky8-zen).
+# O gcc@8.5.0 do cluster não aceita znver2, por isso zen (AVX2).
+spack:
+  specs:
+  - python@3.11.7 +shared
+  - py-numpy@1.26.4
+  - py-pandas@2.2.3
+  - py-matplotlib@3.8.4 backend=agg
+  - py-scikit-learn@1.5.2
+  - py-pyyaml@6.0
+
+  view: true
+
+  concretizer:
+    unify: true
+
+  packages:
+    all:
+      target: [zen]

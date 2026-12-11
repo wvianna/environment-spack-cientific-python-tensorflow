@@ -49,6 +49,19 @@ spack-build-*/
 .spack-env/
 *.spack.lock.bak
 
+# Ambientes em envs/ (manifesto e lock são versionados; o resto é derivado)
+envs/*/venv/
+envs/*/.spack-env/
+envs/*/logs/
+envs/*/results/*/
+!envs/*/results/README.md
+envs/*/models/
+envs/*/data/*.npz
+envs/*/data/raw/
+envs/*/data/metadata.json
+envs/*/.pytest_cache/
+envs/*/*.egg-info/
+
 # Temporários
 *.tmp
 *.bak

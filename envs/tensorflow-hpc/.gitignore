@@ -1,0 +1,19 @@
+# View e metadados do Spack (regeneráveis com spack concretize/install)
+.spack-env/
+
+# Ambiente Python com TensorFlow (regenerável a partir do requirements.lock.txt)
+venv/
+*.egg-info/
+
+# Dados MNIST (baixados por scripts/prepare_data.py)
+data/*.npz
+data/*.json
+
+# Artefatos de execução
+logs/
+results/*/
+!results/README.md
+models/
+__pycache__/
+*.py[cod]
+.pytest_cache/
