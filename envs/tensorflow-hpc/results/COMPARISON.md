@@ -3,7 +3,7 @@
 > Gerado automaticamente por `scripts/compare_results.py` a partir dos
 > `metadata.json` e `metrics.json` de cada execução. Nenhum número é estimado.
 
-Gerado em: 2026-12-11T14:45:46-03:00
+Gerado em: 2026-12-11T15:02:39-03:00
 
 ## Tabela consolidada
 
@@ -15,14 +15,38 @@ Gerado em: 2026-12-11T14:45:46-03:00
 
 ## Speedup
 
-$$ \text{Speedup} = \frac{T_{CPU}}{T_{GPU}} = \frac{0.89}{11.11} = 0.08\times $$
+Calculado apenas entre execuções com **mesmas épocas, mesmo batch size e
+mesmo número de amostras de treino**. Execuções incompatíveis são listadas
+na seção *Execuções excluídas* e não entram na razão.
 
-- Diferença percentual de tempo (GPU vs melhor CPU): **+1144.55%**
+$$ \text{Speedup} = \frac{T_{CPU}}{T_{GPU}} = \frac{26.81}{11.11} = 2.41\times $$
+
+- Diferença percentual de tempo (GPU vs melhor CPU): **-58.55%**
+
+### Regime estacionário (épocas 2 em diante)
+
+A época 1 inclui compilação e retraçado do grafo, custo que no GPU é
+desproporcional. Excluí-la mostra o desempenho de regime:
+
+$$ S_{est} = \frac{21.21}{4.82} = 4.40\times $$
+
+### Grupos comparáveis
+
+| Épocas | Batch | Amostras de treino | Execuções CPU | Execuções GPU | Speedup |
+|---|---|---|---|---|---|
+| 5 | 128 | 50000 | b-job27257 | c-job27256 | 2.41× |
+
+### Execuções excluídas da comparação de tempo
+
+| Execução | Motivo |
+|---|---|
+| smoke | amostras reduzidas (limit_train=2000) |
 
 ## Figuras
 
 ![loss_curves](comparison/loss_curves.png)
 ![accuracy_curves](comparison/accuracy_curves.png)
+![training_time](comparison/training_time.png)
 ![speedup](comparison/speedup.png)
 
 ## Como interpretar

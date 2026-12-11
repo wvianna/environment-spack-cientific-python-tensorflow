@@ -77,6 +77,13 @@ def table_rows(runs: list[dict]) -> list[dict]:
         metadata = run["metadata"]
         timing = metadata.get("timing", {})
         hyper = metadata.get("hyperparameters", {})
+        # Soma das épocas 2..N: exclui o custo de compilação/retraçado da época 1,
+        # que no GPU é desproporcional e distorce a comparação.
+        steady = sum(
+            record["epoch_seconds"]
+            for record in run["history"]
+            if record.get("epoch") and record["epoch"] > 1
+        )
         rows.append(
             {
                 "run": run["run"],
@@ -90,8 +97,11 @@ def table_rows(runs: list[dict]) -> list[dict]:
                 else "-",
                 "epochs": hyper.get("epochs"),
                 "batch_size": hyper.get("batch_size"),
+                "train_samples": hyper.get("train_samples"),
+                "limit_train": hyper.get("limit_train"),
                 "total_seconds": timing.get("total_train_seconds"),
                 "mean_epoch_seconds": timing.get("mean_epoch_seconds"),
+                "epochs_2_on_seconds": round(steady, 4) if steady else None,
                 "final_val_accuracy": metadata.get("final_metrics", {}).get(
                     "val_accuracy"
                 ),
@@ -106,32 +116,103 @@ def table_rows(runs: list[dict]) -> list[dict]:
 
 
 def speedups(rows: list[dict]) -> dict[str, float | None]:
-    """Speedup = tempo_CPU / tempo_GPU, conforme o memorial.
+    """Speedup = tempo_CPU / tempo_GPU, **apenas entre execuções comparáveis**.
 
-    Usa o melhor cenário CPU disponível (menor tempo total) e o cenário GPU
-    (se houver). Cenários ausentes devolvem ``None`` explicitamente.
+    Duas execuções só entram na mesma razão se tiverem o mesmo número de
+    épocas, o mesmo batch size e o mesmo número de amostras de treino. Sem essa
+    verificação, um smoke test (2 000 amostras) viraria "CPU mais rápida" e
+    produziria um speedup sem significado.
+
+    Devolve também o speedup de regime estacionário, que ignora a época 1 —
+    nela o TensorFlow ainda compila/retraça o grafo, e no GPU esse custo é
+    desproporcional.
     """
-    cpu_times = [
-        row["total_seconds"]
-        for row in rows
-        if row["total_seconds"] and not str(row["device"]).startswith("/GPU")
-    ]
-    gpu_times = [
-        row["total_seconds"]
-        for row in rows
-        if row["total_seconds"] and str(row["device"]).startswith("/GPU")
-    ]
-    if not cpu_times or not gpu_times:
-        return {"speedup": None, "cpu_seconds": min(cpu_times) if cpu_times else None,
-                "gpu_seconds": min(gpu_times) if gpu_times else None}
-    cpu_best = min(cpu_times)
-    gpu_best = min(gpu_times)
-    return {
+    # 1. Só execuções completas e não reduzidas são candidatas.
+    eligible: list[dict] = []
+    excluded: list[dict] = []
+    for row in rows:
+        if not row.get("total_seconds"):
+            excluded.append({"run": row["run"], "reason": "sem tempo registrado"})
+            continue
+        if row.get("limit_train"):
+            excluded.append(
+                {
+                    "run": row["run"],
+                    "reason": f"amostras reduzidas (limit_train={row['limit_train']})",
+                }
+            )
+            continue
+        eligible.append(row)
+
+    # 2. Agrupa por configuração de treino idêntica.
+    groups: dict[tuple, dict[str, list[dict]]] = {}
+    for row in eligible:
+        key = (row.get("epochs"), row.get("batch_size"), row.get("train_samples"))
+        bucket = groups.setdefault(key, {"cpu": [], "gpu": []})
+        if str(row["device"]).startswith("/GPU"):
+            bucket["gpu"].append(row)
+        else:
+            bucket["cpu"].append(row)
+
+    # 3. Só vale o grupo que tem os dois dispositivos.
+    usable = {k: v for k, v in groups.items() if v["cpu"] and v["gpu"]}
+    if not usable:
+        for key, bucket in groups.items():
+            for row in bucket["cpu"] + bucket["gpu"]:
+                excluded.append(
+                    {
+                        "run": row["run"],
+                        "reason": "nenhum par CPU/GPU com a mesma configuração",
+                    }
+                )
+        return {
+            "speedup": None,
+            "cpu_seconds": None,
+            "gpu_seconds": None,
+            "excluded": excluded,
+        }
+
+    # 4. Média dos speedups por grupo comparável.
+    cpu_all: list[float] = []
+    gpu_all: list[float] = []
+    cpu_steady: list[float] = []
+    gpu_steady: list[float] = []
+    per_group = []
+    for key, bucket in usable.items():
+        cpu_times = [r["total_seconds"] for r in bucket["cpu"]]
+        gpu_times = [r["total_seconds"] for r in bucket["gpu"]]
+        cpu_all.extend(cpu_times)
+        gpu_all.extend(gpu_times)
+        cpu_steady.extend(r["epochs_2_on_seconds"] for r in bucket["cpu"] if r.get("epochs_2_on_seconds"))
+        gpu_steady.extend(r["epochs_2_on_seconds"] for r in bucket["gpu"] if r.get("epochs_2_on_seconds"))
+        per_group.append(
+            {
+                "epochs": key[0],
+                "batch_size": key[1],
+                "train_samples": key[2],
+                "cpu_runs": [r["run"] for r in bucket["cpu"]],
+                "gpu_runs": [r["run"] for r in bucket["gpu"]],
+                "speedup": round(min(cpu_times) / min(gpu_times), 3),
+            }
+        )
+
+    cpu_best = min(cpu_all)
+    gpu_best = min(gpu_all)
+    result: dict = {
         "speedup": round(cpu_best / gpu_best, 3),
         "cpu_seconds": cpu_best,
         "gpu_seconds": gpu_best,
         "delta_percent": round((gpu_best - cpu_best) / cpu_best * 100, 2),
+        "per_group": per_group,
+        "excluded": excluded,
     }
+    if cpu_steady and gpu_steady:
+        result["steady_state"] = {
+            "speedup": round(min(cpu_steady) / min(gpu_steady), 3),
+            "cpu_seconds": round(min(cpu_steady), 4),
+            "gpu_seconds": round(min(gpu_steady), 4),
+        }
+    return result
 
 
 def plot(runs: list[dict], out_dir: Path) -> list[Path]:
@@ -200,11 +281,18 @@ def plot(runs: list[dict], out_dir: Path) -> list[Path]:
         plt.close(fig)
         written.append(path)
 
-    timed = [run for run in runs if run["metadata"].get("timing", {}).get("total_seconds")]
+    timed = [
+        run
+        for run in runs
+        if run["metadata"].get("timing", {}).get("total_train_seconds")
+        and not run["metadata"].get("hyperparameters", {}).get("limit_train")
+    ]
     if timed:
         fig, ax = plt.subplots(figsize=(7, 4))
         labels = [run["run"] for run in timed]
-        values = [run["metadata"]["timing"]["total_seconds"] for run in timed]
+        values = [
+            run["metadata"]["timing"]["total_train_seconds"] for run in timed
+        ]
         colors = [
             "tab:orange" if run["metadata"].get("device_used", "").startswith("/GPU")
             else "tab:blue"
@@ -286,6 +374,10 @@ def render_markdown(rows: list[dict], summary: dict, figures: list[Path]) -> str
     lines += ["", "## Speedup", ""]
     if summary.get("speedup"):
         lines += [
+            "Calculado apenas entre execuções com **mesmas épocas, mesmo batch size e",
+            "mesmo número de amostras de treino**. Execuções incompatíveis são listadas",
+            "na seção *Execuções excluídas* e não entram na razão.",
+            "",
             "$$ \\text{Speedup} = \\frac{T_{CPU}}{T_{GPU}} = "
             f"\\frac{{{summary['cpu_seconds']:.2f}}}{{{summary['gpu_seconds']:.2f}}} "
             f"= {summary['speedup']:.2f}\\times $$",
@@ -293,11 +385,47 @@ def render_markdown(rows: list[dict], summary: dict, figures: list[Path]) -> str
             f"- Diferença percentual de tempo (GPU vs melhor CPU): "
             f"**{summary['delta_percent']:+.2f}%**",
         ]
+        steady = summary.get("steady_state")
+        if steady:
+            lines += [
+                "",
+                "### Regime estacionário (épocas 2 em diante)",
+                "",
+                "A época 1 inclui compilação e retraçado do grafo, custo que no GPU é",
+                "desproporcional. Excluí-la mostra o desempenho de regime:",
+                "",
+                "$$ S_{est} = "
+                f"\\frac{{{steady['cpu_seconds']:.2f}}}{{{steady['gpu_seconds']:.2f}}} "
+                f"= {steady['speedup']:.2f}\\times $$",
+            ]
+        if summary.get("per_group"):
+            lines += ["", "### Grupos comparáveis", "",
+                      "| Épocas | Batch | Amostras de treino | Execuções CPU | Execuções GPU | Speedup |",
+                      "|---|---|---|---|---|---|"]
+            for group in summary["per_group"]:
+                lines.append(
+                    f"| {group['epochs']} | {group['batch_size']} | {group['train_samples']} | "
+                    f"{', '.join(group['cpu_runs'])} | {', '.join(group['gpu_runs'])} | "
+                    f"{group['speedup']:.2f}× |"
+                )
     else:
         lines.append(
-            "Speedup não calculado: é necessário ao menos uma execução em CPU e uma "
-            "em GPU com `timing.total_seconds` registrado."
+            "Speedup não calculado: é necessária ao menos uma execução em CPU e uma "
+            "em GPU **com a mesma configuração de treino** e `timing.total_seconds` "
+            "registrado."
         )
+
+    excluded = summary.get("excluded") or []
+    if excluded:
+        lines += [
+            "",
+            "### Execuções excluídas da comparação de tempo",
+            "",
+            "| Execução | Motivo |",
+            "|---|---|",
+        ]
+        for item in excluded:
+            lines.append(f"| {item['run']} | {item['reason']} |")
 
     if figures:
         lines += ["", "## Figuras", ""]
