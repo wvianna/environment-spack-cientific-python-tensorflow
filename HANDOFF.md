@@ -1,7 +1,11 @@
 # HANDOFF — skills-agents
 
-> Última atualização: **2026-12-11 15:00 BRT**
-> Estado geral: 7 skills no repositório; ambiente `envs/tensorflow-hpc` criado e validado em CPU; **4 jobs deixados na fila** para retomada posterior.
+> Última atualização: **2026-12-11 16:55 BRT**
+> Estado geral: 7 skills no repositório; `envs/tensorflow-hpc` validado em **CPU
+e GPU**
+> com estatística (3 repetições); **artigo científico em LaTeX compilado**
+> (21 páginas, autor William da Silva Vianna). Speedup medido:
+> **4,12× (IC95 4,08–4,17)**.
 > Sessão/agente: GitHub Copilot · Nó de trabalho: `mgt1` · Branch: `main` (HEAD `35bf055`)
 
 ## 1. Identificação
@@ -54,10 +58,14 @@ Formato: cada skill é uma pasta com `SKILL.md` (frontmatter `name` + `descripti
 | view com Python 3.11.7 e base científica | `CONCLUÍDO` | `.spack-env/view` |
 | venv com TensorFlow 2.18.0 + Keras 3.6.0 + CUDA 12.5 | `CONCLUÍDO` | `requirements.lock.txt` |
 | dataset MNIST (50k/10k/10k, checksum verificado) | `CONCLUÍDO` | `data/mnist.npz` |
-| treino, avaliação e inferência em CPU | `CONCLUÍDO` | `results/smoke/` |
-| 17 testes automatizados | `CONCLUÍDO` | `pytest tests -q` |
-| uso efetivo da GPU | `PENDENTE` | jobs na fila |
-| comparação CPU × GPU | `PENDENTE` | depende do anterior |
+| treino, avaliação e inferência | `CONCLUÍDO` | `results/cpuA-job27272/`, `b-job27274/`, `c-job27273/` |
+| 31 testes automatizados | `CONCLUÍDO` | `pytest tests -q` |
+| uso efetivo da GPU NVIDIA A2 | `CONCLUÍDO` | `check_gpu.json` → `PASS`, 92% de utilização, driver 550.54.14 |
+| comparação CPU × GPU com 3 repetições | `CONCLUÍDO` | **4,12× (IC95 4,08–4,17)** |
+
+Fila vazia. Os três cenários concluíram com `ExitCode 0:0`, `omp_num_threads=8`
+e `repeats=3`. A rodada anterior (v1) foi descartada por defeitos metodológicos
+registrados em `docs/EXPERIMENTS.md` §4 e §5.
 
 Decisão central (ADR-001): TensorFlow vem do wheel oficial em uma venv empilhada
 sobre a view do Spack — compilar `py-tensorflow` exigiria Bazel 6.5 e horas de
@@ -77,41 +85,75 @@ Implementado:
 
 Documentação: `envs/tensorflow-hpc/data/README.md`.
 
-### 5.3 Jobs submetidos (deixados na fila)
+### 5.3 Jobs executados
 
-| Job | Nome | Partição | Recurso | Cenário |
-|---|---|---|---|---|
-| 27254 | `tf-gpu-check` | `gpu` | 4 CPUs, 1 GPU, 15 min | valida uso efetivo da GPU |
-| 27255 | `tf-mnist-cpu` | `cpu` | 16 CPUs, 32 GB, 60 min | A — CPU em nó de CPU |
-| 27256 | `tf-mnist-gpu` | `gpu` | 8 CPUs, 1 GPU, 60 min | C — GPU |
-| 27257 | `tf-mnist-gpunode-cpu` | `gpu` | 8 CPUs, 1 GPU, 60 min | B — CPU no nó GPU |
+| Job | Nome | Partição | Nó | Dispositivo | Elapsed | Exit |
+|---|---|---|---|---|---|---|
+| 27272 | `tf-mnist-cpu` | `cpu` | `vasco-da-gama` | `/CPU:0` | 1:36 | 0:0 |
+| 27273 | `tf-mnist-gpu` | `gpu` | `pedro-alvares-cabral` | `/GPU:0` | 0:52 | 0:0 |
+| 27274 | `tf-mnist-gpunode-cpu` | `gpu` | `pedro-alvares-cabral` | `/CPU:0` | 1:36 | 0:0 |
+| 27254 | `tf-gpu-check` | `gpu` | `pedro-alvares-cabral` | `/GPU:0` | 0:19 | 0:0 |
 
-Todos `PENDING` no encerramento. **Não** foram cancelados: o usuário pediu para
-mantê-los na fila para retomada.
+Todos concluídos; fila vazia. Cada cenário rodou 3 repetições completas.
 
-### 5.4 Arquivos alterados nesta sessão
+### 5.4 Resultados
+
+| Cenário | Mediana (s) | CV % | Acurácia de teste |
+|---|---|---|---|
+| A — CPU (`vasco-da-gama`) | 20,758 | 2,31 | 0,9895 |
+| B — CPU (`pedro-alvares-cabral`) | 21,595 | 0,95 | 0,9895 |
+| C — GPU (`pedro-alvares-cabral`) | **5,235** | 0,37 | **0,9912** |
+
+- **Speedup B×C = 4,12× (IC95 4,08–4,17, ±1,0%)** — mesmo nó.
+- A×C = 3,96× (inclui diferença de hardware entre nós).
+- A e B deram acurácia **idêntica**, validando reprodutibilidade dos dados/semente.
+
+### 5.5 Artigo científico
+
+Produzido com a skill `artigo-cientifico-latex`, em
+[`envs/tensorflow-hpc/article/`](envs/tensorflow-hpc/article/):
+*Ambiente Spack reproduzível com TensorFlow para comparação controlada de
+desempenho entre CPU e GPU em cluster HPC*, autoria de William da Silva Vianna.
+
+| Item | Valor |
+|---|---|
+| Páginas | 21 |
+| Referências | 11 (todas citadas e resolvidas) |
+| Diagramas | 3 em TikZ vetorial: arquitetura, fluxo de repetição, operação Slurm |
+| Figuras | 6, geradas de `metadata.json`/`metrics.json` reais |
+| Seção sobre a skill | 3.3 (sete fases, cinco portões, artefatos) |
+| Erros de compilação | 0 · citações indefinidas 0 · overfull 0,71 pt residual |
+| Verificação numérica | `article/check_numbers.py` → 27 valores conferem |
+
+Compilação (o cluster não tem `brazil.ldf`, `multirow`, `pgfplots` nem fontes T1;
+o preâmbulo foi adaptado):
+
+```bash
+cd envs/tensorflow-hpc/article
+latexmk -pdf -pdflatex=lualatex -interaction=nonstopmode -outdir=build main.tex
+python check_numbers.py
+```
+
+### 5.6 Arquivos alterados nesta sessão
 
 | Arquivo | Alteração |
 |---|---|
 | `README.md` | título/intro, descrição de `envs/`, seção nova de `tensorflow-hpc`, seção `sci-python` marcada como histórica, nome da skill corrigido |
-| `.gitignore` | regras para `envs/*/venv/`, `.spack-env/`, `logs/`, `results/*/`, `data/*.npz` |
+| `.gitignore` | regras para `envs/*/venv/`, `.spack-env/`, `logs/`, `results/*/`, `data/*.npz` e `envs/*/article/build/` |
 | `HANDOFF.md` | este arquivo |
-| `envs/tensorflow-hpc/` | ambiente completo (código, jobs, testes, docs, registros) |
+| `envs/tensorflow-hpc/` | ambiente completo (código, jobs, testes, docs, registros) e artigo em `article/` |
 
 ## 6. Pendências
 
 | ID | Pendência | Observação |
 |---|---|---|
-| P-001 | Jobs 27254–27257 na fila | aguardar; 1 nó GPU com 2 GPUs disputadas |
-| P-002 | Validar uso efetivo da GPU | `cat envs/tensorflow-hpc/results/gpu-check-*/check_gpu.json` |
-| P-003 | Gerar comparação CPU × GPU | `python scripts/compare_results.py --results-dir results` |
-| P-004 | Preencher `docs/RESULTS.md` §1.3 e §3 | após P-003 |
-| P-005 | Atualizar `VALIDATION-REPORT.md` V5/V6 | após P-002 |
-| P-006 | `git add` + commit de `envs/`, `README.md`, `HANDOFF.md` | não solicitado ainda |
-| P-007 | `docs/` com arquivos deletados no working tree | `git status` mostra `D docs/SKILL_IMPLEMENTATION_REPORT.md`, `D docs/memorial-criacao-skill-spack.txt`, `D docs/memorial-skill.md`; decidir restaurar |
-| P-008 | Adicionar cabeçalho de licença nos `SKILL.md` | opcional, não solicitado |
-| P-009 | Executar os 11 cenários de `tests/scenarios/` da skill Slurm | comportamento agêntico; nenhum executado |
-| P-010 | Sem réplicas nos experimentos | variância não caracterizada |
+| P-001 | `git add` + commit de `envs/`, `README.md`, `HANDOFF.md` | não solicitado ainda |
+| P-002 | `docs/` com arquivos deletados no working tree | `git status` mostra `D docs/SKILL_IMPLEMENTATION_REPORT.md`, `D docs/memorial-criacao-skill-spack.txt`, `D docs/memorial-skill.md`; decidir restaurar |
+| P-003 | Adicionar cabeçalho de licença nos `SKILL.md` | opcional, não solicitado |
+| P-004 | Executar os 11 cenários de `tests/scenarios/` da skill Slurm | comportamento agêntico; nenhum executado |
+| P-005 | Ampliar n dos experimentos, se necessário | n=3 já deu CV 0,37–2,31% |
+| P-006 | Submeter o artigo a congresso/periódico | PDF pronto; definir venue e adaptar template se necessário |
+| P-007 | Adicionar DOI/URL das referências de conferência | `gamblin2015spack` e `yoo2003slurm` têm DOI; demais serão validados na submissão |
 
 ## 7. Notas para quem continuar
 
@@ -156,16 +198,29 @@ ls envs/tensorflow-hpc/results/
 sed -n '1,45p' envs/tensorflow-hpc/HANDOFF.md
 ```
 
-## 9. Retomada do trabalho de GPU
+## 9. Reprodução dos experimentos
 
 ```bash
 cd /home/william.vianna/spack/env-skill/envs/tensorflow-hpc
 squeue -u "$USER"
-sacct -j 27254,27255,27256,27257 --format=JobID,JobName,Partition,State,Elapsed,ExitCode
-cat results/gpu-check-*/check_gpu.json        # esperar "result": "PASS"
+sacct -j 27272,27273,27274 --format=JobID,JobName,Partition,State,Elapsed,ExitCode
+cat results/c-job27273/check_gpu.json          # PASS, 92% de utilização
+grep omp_num_threads results/*/slurm-context.txt
+
 source scripts/env-common.sh
 python scripts/compare_results.py --results-dir results
+
+# reexecutar tudo (3 repetições por cenário)
+sbatch slurm/mnist_cpu.slurm
+sbatch slurm/mnist_gpu.slurm
+sbatch --export=ALL,TF_DEVICE=cpu --job-name=tf-mnist-gpunode-cpu slurm/mnist_gpu.slurm
 ```
 
-Sem `"result": "PASS"` no `check_gpu.json`, **não** reporte speedup: o cenário C
-não seria comparável. Ver `envs/tensorflow-hpc/docs/TROUBLESHOOTING.md` §5 e §13.
+Critérios ao interpretar novas execuções:
+
+- `"result": "PASS"` no `check_gpu.json` — sem isso, o cenário C não é comparável.
+- `omp_num_threads` igual ao `--cpus-per-task` — sem isso, oversubscription.
+- `repeats >= 3` — sem isso, não há desvio padrão (relatório marca n=1).
+- O par principal do speedup é o de **mesmo nó** (B×C).
+
+Ver `envs/tensorflow-hpc/docs/TROUBLESHOOTING.md` §5 e §13.

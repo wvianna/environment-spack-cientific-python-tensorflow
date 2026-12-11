@@ -15,12 +15,12 @@ validação → handoff).
 | Ambiente Spack concretizado e instalado | `CONCLUÍDO` | `spack.yaml` + `spack.lock` |
 | View com Python 3.11.7 + NumPy/Pandas/Matplotlib/sklearn | `CONCLUÍDO` | `.spack-env/view` |
 | TensorFlow 2.18.0 instalado na venv | `CONCLUÍDO` | `requirements.lock.txt` |
-| Import + detecção de dispositivos (CPU) | `CONCLUÍDO` | `results/smoke/check_tensorflow.json` |
+| Import + detecção de dispositivos (CPU e GPU) | `CONCLUÍDO` | `results/*/check_tensorflow.json`, `results/c-job27273/check_gpu.json` |
 | Dataset MNIST preparado no login | `CONCLUÍDO` | `data/metadata.json` |
-| Treino / avaliação / inferência em CPU | `CONCLUÍDO` | `results/smoke/` |
-| Suíte de testes | `CONCLUÍDO` (17 passed) | `pytest tests` |
-| Uso efetivo da GPU NVIDIA A2 | `PENDENTE` | jobs 27254/27256 na fila |
-| Comparação CPU × GPU com dados reais | `PENDENTE` | depende do item acima |
+| Treino / avaliação / inferência | `CONCLUÍDO` | `results/cpuA-job27272/`, `results/b-job27274/`, `results/c-job27273/` |
+| Suíte de testes | `CONCLUÍDO` (31 passed) | `pytest tests` |
+| Uso efetivo da GPU NVIDIA A2 | `CONCLUÍDO` | `check_gpu.json` → `PASS`, 92% de utilização |
+| Comparação CPU × GPU com 3 repetições | `CONCLUÍDO` | **4,12× (IC95 4,08–4,17)** |
 
 ## Regra de rede deste cluster
 
@@ -44,9 +44,10 @@ tensorflow-hpc/
 ├── src/                        # utils, data, model, train, evaluate, predict
 ├── scripts/                    # env-common, bootstrap, checks, run, compare
 ├── slurm/                      # jobs CPU, GPU e validação de GPU
-├── tests/                      # pytest: dados, modelo, inferência
+├── tests/                      # pytest: dados, modelo, inferência, estatística
 ├── results/                    # saídas por execução (não versionado)
-├── docs/                       # arquitetura, ambiente, experimentos, troubleshooting
+├── docs/                       # arquitetura, ambiente, experimentos, resultados
+├── article/                    # artigo científico em LaTeX (21 páginas)
 ├── CLUSTER-INVENTORY.md        # estado observado da infraestrutura
 ├── PROJECT-STATUS.md           # Desired/Observed/Plano/ADRs
 ├── INSTALLATION-LOG.md         # comandos, gates, desvios
@@ -80,7 +81,7 @@ python scripts/prepare_data.py --data-dir data
 ```bash
 bash scripts/run_cpu.sh
 # ou, com controle explícito:
-python src/train.py --device cpu --out-dir results/cpu-manual
+python src/train.py --device cpu --out-dir results/cpu-manual --repeats 3
 ```
 
 Em medição séria, use uma alocação — nunca o nó de login:
@@ -114,8 +115,21 @@ Produz `metrics.json`, `confusion_matrix.png`, `classification_report.txt` e
 python scripts/compare_results.py --results-dir results
 ```
 
-Gera `results/COMPARISON.md` e as figuras em `results/comparison/`
-(perda, acurácia, tempo por cenário, speedup).
+Gera `results/COMPARISON.md` com tabela consolidada, **estatística por execução**
+(mediana, desvio padrão amostral, CV, IC 95%) e speedup com incerteza propagada.
+Figuras em `results/comparison/`: curvas, tempo com barra de erro, boxplot das
+repetições e speedup com intervalo.
+
+### Resultado medido (2026-12-11, 3 repetições)
+
+| Cenário | Nó | Mediana (s) | CV % | Acurácia de teste |
+|---|---|---|---|---|
+| A — CPU | `vasco-da-gama` | 20,76 | 2,31 | 0,9895 |
+| B — CPU no nó GPU | `pedro-alvares-cabral` | 21,59 | 0,95 | 0,9895 |
+| C — GPU | `pedro-alvares-cabral` | **5,24** | 0,37 | **0,9912** |
+
+**Speedup B×C = 4,12× (IC95 4,08–4,17)**; A×C = 3,96×. Análise em
+[`docs/RESULTS.md`](docs/RESULTS.md).
 
 ## 7. Jobs Slurm
 
@@ -147,7 +161,9 @@ python -m pytest tests -q
 ```
 
 Cobrem formato/normalização dos dados, arquitetura do modelo, uma época em CPU,
-persistência (salvar → recarregar → predição idêntica) e inferência em lote.
+persistência (salvar → recarregar → predição idêntica), inferência em lote e a
+**estatística do relatório** (`describe`, IC 95%, precedência de threads,
+propagação de incerteza do speedup).
 
 ## Documentação
 
@@ -159,6 +175,20 @@ persistência (salvar → recarregar → predição idêntica) e inferência em 
 | [`docs/EXPERIMENTS.md`](docs/EXPERIMENTS.md) | metodologia, cenários, controle de variáveis |
 | [`docs/RESULTS.md`](docs/RESULTS.md) | resultados medidos e análise |
 | [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) | erros reais e soluções |
+| [`article/README.md`](article/README.md) | artigo científico em LaTeX, diagramas TikZ e compilação |
+
+### Artigo científico
+
+O ambiente e os experimentos são apresentados em artigo, de autoria de William da
+Silva Vianna, em [`article/`](article/): manifesto, 
+lock e arquitetura em camadas;
+protocolo de medição com três cenários; e resultados com estatística.
+
+```bash
+cd article
+latexmk -pdf -pdflatex=lualatex -interaction=nonstopmode -outdir=build main.tex
+python check_numbers.py    # confere os números do texto com os artefatos
+```
 
 ## Reprodutibilidade
 

@@ -1,184 +1,156 @@
 # Experimentos — metodologia da comparação CPU × GPU
 
-## 1. Pergunta que os experimentos respondem
+> Esta é a **metodologia vigente** (versão 2, 2026-12-11). A versão 1 foi
+> descartada: media com `OMP_NUM_THREADS` herdado do shell (oversubscription),
+> aquecimento que não traçava a função de validação e apenas uma execução por
+> cenário, o que impedia estimar dispersão.
+
+## 1. Pergunta
 
 > Neste cluster, com este modelo e estes hiperparâmetros, quanto a GPU NVIDIA A2
-> acelera o treinamento em relação à CPU?
+> acelera o treinamento em relação à CPU — e essa diferença é distinguível do
+> ruído de medição?
 
-Não é "GPU é sempre mais rápida". A resposta depende de modelo, batch size,
-volume de dados, custo de transferência e do hardware de cada nó.
+A segunda parte da pergunta é o que exige repetições e estatística.
 
-## 2. Os três cenários
+## 2. Cenários
 
-| Exp. | Partição | Nó esperado | Dispositivo TF | Como é forçado | O que isola |
+| Exp. | Partição | Nó esperado | Dispositivo TF | CPUs | Como é forçado |
 |---|---|---|---|---|---|
-| A | `cpu` | `bartolomeu-dias` ou `vasco-da-gama` | `/CPU:0` | `CUDA_VISIBLE_DEVICES=""` | referência de CPU em nó de CPU |
-| B | `gpu` | `pedro-alvares-cabral` | `/CPU:0` | `TF_DEVICE=cpu` → `CUDA_VISIBLE_DEVICES=""` | efeito do dispositivo no **mesmo nó** |
-| C | `gpu` | `pedro-alvares-cabral` | `/GPU:0` | `--gres=gpu:1`, sem mascarar | ganho da GPU |
+| A | `cpu` | `bartolomeu-dias` ou `vasco-da-gama` | `/CPU:0` | 8 | `CUDA_VISIBLE_DEVICES=""` |
+| B | `gpu` | `pedro-alvares-cabral` | `/CPU:0` | 8 | `TF_DEVICE=cpu` |
+| C | `gpu` | `pedro-alvares-cabral` | `/GPU:0` | 8 | `--gres=gpu:1`, sem mascarar |
 
-### Por que o cenário B existe
+**Os três cenários usam 8 CPUs.** Isso é deliberado:
 
-Sem B, um ganho de C sobre A mistura dois efeitos:
+- **A × B** isola a diferença entre nós de CPU (mesmo dispositivo, máquinas
+  diferentes);
+- **B × C** isola o efeito do dispositivo (mesma máquina, mesmo número de CPUs).
 
-- dispositivo (CPU → GPU);
-- hardware do nó (CPU do nó GPU pode ser mais rápida/lenta ou mais/menos ocupada).
-
-B e C rodam no mesmo nó físico, com os mesmos 8 CPUs e o mesmo `OMP_NUM_THREADS`.
-A razão `T_B / T_C` é atribuível ao dispositivo. A razão `T_A / T_B` revela
-diferenças entre os nós.
+Na versão 1, A usava 16 CPUs contra 8 de B/C, o que contaminava a leitura de A.
 
 ## 3. Variáveis controladas
 
-| Variável | Como é mantida constante |
+| Variável | Como é garantida |
 |---|---|
-| Dados | mesmo `data/mnist.npz`, split determinístico com semente 1234 |
-| Arquitetura | `configs/mnist.yaml`, mesma função `build_cnn` |
-| Hiperparâmetros | `epochs=5`, `batch_size=128`, `lr=1e-3`, `dropout=0.3` |
-| Semente | `--seed 1234`; `tf.keras.utils.set_random_seed` |
+| Dados | `data/mnist.npz`, split determinístico com semente 1234, SHA-256 verificado |
 | Amostras | 50 000 treino / 10 000 validação / 10 000 teste |
-| Binário/ambiente | mesma venv, mesmo `requirements.lock.txt`, mesmo `spack.lock` |
-| Aquecimento | 20 batches descartados antes de medir |
-| Estratégia de medição | `fit(epochs=1)` por época, `perf_counter` |
+| Arquitetura | mesma função `build_cnn` para os três cenários |
+| Hiperparâmetros | `epochs=5`, `batch_size=128`, `lr=1e-3`, `dropout=0.3` |
+| Semente | `--seed 1234`; `tf.keras.utils.set_random_seed` a cada repetição |
+| Threads | `--threads "$SLURM_CPUS_PER_TASK"` → 8 nos três cenários |
+| Ambiente Python | mesma venv, mesmo `requirements.lock.txt`, mesmo `spack.lock` |
+| Estratégia de medição | aquecimento descartado + `fit(epochs=5)` cronometrado por callback |
 
-O que **não** é perfeitamente controlado, e está registrado como limitação:
+## 4. Controle de threads (correção da versão 1)
 
-- **CPUs por job**: A pede 16, B e C pedem 8 (o nó GPU tem 64 CPUs e é
-  compartilhado). Isso favorece A na comparação A × C.
-- **Contenção**: os nós são compartilhados com outros usuários. O grau de
-  ocupação no momento do job é registrado em `slurm-context.txt` e não pode ser
-  removido.
-- **Clock/turbo**: variação térmica e de frequência do EPYC 7302.
-- **Driver NVIDIA**: não é fixado pelo projeto; a versão é registrada em
-  `metadata.json`.
+O defeito da versão 1: `sbatch` exporta o ambiente do shell de submissão, e um
+`source scripts/env-common.sh` feito em `mgt1` (64 CPUs) exportou
+`OMP_NUM_THREADS=64`. Jobs de 8 CPUs rodaram com 64 threads — oversubscription
+silenciosa, tempos não comparáveis.
 
-Para reduzir o efeito de A, a conclusão principal do relatório deve usar
-**B × C**. A × B serve para diagnóstico.
+Três defesas independentes agora:
 
-## 4. Invariantes de medição
+1. `scripts/env-common.sh` deriva `OMP_NUM_THREADS` de `SLURM_CPUS_PER_TASK`
+   dentro de alocação, ignorando valor herdado;
+2. `src/utils.py::resolve_threads` aplica a mesma precedência em Python e
+   registra a origem (`--threads`, `SLURM_CPUS_PER_TASK`, `config`, `nproc`);
+3. `src/utils.py::setup_tensorflow_runtime` fixa
+   `set_intra_op_parallelism_threads` **programaticamente**, o que vale mesmo se
+   uma variável de ambiente escapar.
 
-1. Mede-se **treinamento**, não import, não leitura de dados, não avaliação.
-2. O warm-up acontece **antes** do cronômetro da época 1.
-3. O tempo total é a soma das épocas medidas (não inclui warm-up).
-4. Uma época = uma passagem completa por 50 000 imagens.
-5. Nenhum job mede desempenho no nó de login.
+O `metadata.json` grava `hyperparameters.threads` e `threads_source`; o
+`slurm-context.txt` grava `omp_num_threads`. A verificação de consistência é:
+`threads == SLURM_CPUS_PER_TASK`.
 
-## 5. Execução
+## 5. Aquecimento e medição (correção da versão 1)
 
-### 5.1 Validação barata primeiro
+Na versão 1 o aquecimento usava `train_on_batch`, que **não** traça a
+`tf.function` usada por `fit`. A época 1 carregava compilação e retraçado —
+custo proporcionalmente enorme no GPU (6,29 s vs 1,15 s nas seguintes). Além
+disso, `fit(epochs=1)` em laço retraça a cada chamada, porque o Keras recompila
+quando o número de passos muda.
+
+Estrutura vigente, por repetição:
+
+```text
+1. build_cnn (semente fixa)
+2. fit(epochs=1) sobre o conjunto COMPLETO, com validation_data
+   -> aquecimento: traça treino e validação, cria slots do Adam
+   -> registrado em timing.repetitions[].warmup_seconds, NÃO somado ao total
+3. fit(epochs=N, callbacks=[EpochTimer])
+   -> um único grafo, sem retraçado entre épocas
+   -> total medido + tempo por época via callback
+```
+
+Verificação empírica (CPU, 6 000 amostras): épocas 1–4 = 0,822 / 0,717 / 0,767 /
+0,727 s. A dispersão entre épocas caiu de ~5× (versão 1) para ~14%.
+
+Consequência documentada: o modelo treina **N+1** épocas por repetição (a de
+aquecimento é descartada do tempo e das métricas). Todos os cenários fazem o
+mesmo, então a comparação permanece simétrica.
+
+## 6. Repetições e estatística
+
+Cada execução roda `repeats: 3` treinos completos, do zero, com a mesma semente.
+
+| Métrica | Como é calculada | Por que |
+|---|---|---|
+| Mediana | `statistics.median` | robusta a um pico de contenção do nó compartilhado |
+| Desvio padrão | amostral, n−1 graus de liberdade | estima dispersão real |
+| CV | `s / x̄ × 100` | dispersão relativa; compara execuções de durações diferentes |
+| IC 95% | `x̄ ± t(df=n−1) · s/√n` | faixa plausível da média |
+| Speedup | `mediana_CPU / mediana_GPU` | razão entre estimadores centrais |
+| Incerteza do speedup | `σ_S/S = √((σc/Tc)² + (σg/Tg)²)` | propagação de primeira ordem |
+
+Com n=3, `t(2) = 4,303`. A tabela de valores críticos está em
+`scripts/compare_results.py` (`T_CRITICAL_95`), evitando dependência de SciPy.
+
+**Critério de conclusão:** se o IC 95% do speedup contiver 1,0×, o ganho não é
+distinguível de ruído com o número de repetições usado — e o relatório diz isso
+em vez de afirmar superioridade.
+
+Testes da própria estatística: `tests/test_statistics.py` (14 casos), incluindo
+conferência à mão de `describe()` e da propagação de incerteza.
+
+## 7. Execução
 
 ```bash
+cd ~/spack/env-skill/envs/tensorflow-hpc
 mkdir -p logs
-sbatch slurm/check_gpu.slurm        # 4 CPUs, 16 GB, 1 GPU, 15 min
+
+sbatch slurm/mnist_cpu.slurm                                      # A: 8 CPUs
+sbatch slurm/mnist_gpu.slurm                                      # C: 8 CPUs + gpu:1
+sbatch --export=ALL,TF_DEVICE=cpu \
+       --job-name=tf-mnist-gpunode-cpu slurm/mnist_gpu.slurm      # B: 8 CPUs, sem GPU
 ```
 
-Verifica `nvidia-smi`, alocação de memória e utilização > 0 durante treino
-sintético. Se falhar, os demais cenários não têm sentido.
+Custo estimado: 3 repetições × (1 aquecimento + 5 épocas). No CPU, ~5 s/época →
+~90 s por job; no GPU, ~1,2 s/época → ~25 s. Todos com `--time=01:00:00`.
 
-### 5.2 Cenário A
+## 8. Ordem de leitura recomendada
 
-```bash
-sbatch slurm/mnist_cpu.slurm                                      # 16 CPUs, 32 GB, 60 min
-```
+1. `check_gpu.json` → `"result": "PASS"` (sem isso, C não é comparável).
+2. `slurm-context.txt` → `omp_num_threads` igual ao `cpus` alocado.
+3. `metadata.json` → `hyperparameters.threads`, `epochs`, `batch_size`.
+4. `results/COMPARISON.md` → estatística e speedup com IC.
+5. `results/comparison/repetitions_boxplot.png` → dispersão visual.
 
-### 5.3 Cenário C
+## 9. Invariantes de medição
 
-```bash
-sbatch slurm/mnist_gpu.slurm                                      # 8 CPUs, 32 GB, gpu:1, 60 min
-```
+1. Mede-se **treinamento**; import, leitura de dados e avaliação ficam fora.
+2. O aquecimento acontece antes do cronômetro e não entra no total.
+3. Uma época = uma passagem completa por 50 000 imagens.
+4. Nenhuma medição de desempenho no nó de login.
+5. `results/smoke/` nunca entra na comparação de tempo.
 
-### 5.4 Cenário B
+## 10. Limitações declaradas
 
-```bash
-sbatch --export=ALL,TF_DEVICE=cpu --job-name=tf-mnist-gpunode-cpu \
-       slurm/mnist_gpu.slurm                                      # 8 CPUs, 32 GB, gpu:1, 60 min
-```
-
-O `--gres=gpu:1` é mantido de propósito: garante que o job caia no nó GPU e que
-a GPU esteja alocada — mas o código a esconde. Assim B e C disputam o mesmo tipo
-de recurso e ficam comparáveis.
-
-### 5.5 Validar sem consumir fila
-
-```bash
-sbatch --test-only slurm/mnist_cpu.slurm
-sbatch --test-only slurm/mnist_gpu.slurm
-```
-
-## 6. O que cada job faz
-
-```mermaid
-flowchart TD
-    A["sbatch"] --> B["Slurm aloca nó/CPUs/GRES"]
-    B --> C["cd $SLURM_SUBMIT_DIR<br/>valida spack.yaml"]
-    C --> D["source scripts/env-common.sh"]
-    D --> E["grava slurm-context.txt"]
-    E --> F{"TF_DEVICE"}
-    F -->|gpu| G["check_gpu.py<br/>memória + utilização"]
-    F -->|cpu| H["check_tensorflow.py<br/>CUDA deve estar invisível"]
-    G --> I{"data/mnist.npz<br/>existe?"}
-    H --> I
-    I -->|não| J["exit 4<br/>sem download"]
-    I -->|sim| K["train.py --device ..."]
-    K --> L["evaluate.py"]
-    L --> M["predict.py"]
-    M --> N["compare_results.py"]
-    N --> O["results/&lt;run&gt;/"]
-```
-
-Códigos de saída dos jobs:
-
-| Código | Significado |
-|---|---|
-| 0 | concluído |
-| 2 | `TF_DEVICE` inválido |
-| 3 | submetido fora de `envs/tensorflow-hpc` |
-| 4 | `data/mnist.npz` ausente (nunca tenta baixar) |
-| ≠ 0 | falha em qualquer etapa, com `set -euo pipefail` |
-
-## 7. Metadados gravados por execução
-
-`results/<run>/metadata.json`:
-
-```json
-{
-  "node": "pedro-alvares-cabral",
-  "slurm": {"job_id": "27256", "partition": "gpu", "cpus_per_task": "8"},
-  "device_requested": "gpu",
-  "cuda_visible_devices": "0",
-  "physical_devices": ["CPU:0", "GPU:0"],
-  "gpus_nvidia_smi": [{"name": "NVIDIA A2", "driver_version": "...", "memory.total": "16384"}],
-  "versions": {"tensorflow": "2.18.0", "cuda_build": "12.5.1", "cudnn_build": "9"},
-  "system": {"omp_num_threads": "8", "tf_intra_op": "8"},
-  "hyperparameters": {"epochs": 5, "batch_size": 128, "train_samples": 50000},
-  "timing": {"warmup_seconds": 1.2, "total_train_seconds": 42.7, "mean_epoch_seconds": 8.5}
-}
-```
-
-Sem esses campos, o número de segundos não é comparável com outro.
-
-## 8. Como interpretar o resultado
-
-| Resultado | Interpretação |
-|---|---|
-| `S ≈ 1` | modelo pequeno demais para a GPU compensar o overhead; CPU competitiva |
-| `S > 1` | GPU mais rápida; ganho cresce com modelo e batch |
-| `S < 1` | GPU mais lenta — comum em modelos minúsculos ou batch mínimo |
-
-Sempre verificar antes:
-
-1. A acurácia de teste dos cenários é equivalente? Se a GPU deu acurácia muito
-   diferente, algo além do dispositivo mudou — investigue antes de reportar
-   speedup.
-2. A GPU foi confirmadamente usada no cenário C? (`check_gpu.json`)
-3. O número de amostras é o mesmo nos três cenários? Smoke tests **não** servem
-   para comparação de tempo.
-
-## 9. Limitações declaradas
-
-- Nós compartilhados: sem controle de contenção de terceiros.
-- Cenário A usa 16 CPUs contra 8 de B/C: comparar A × C penaliza a GPU.
-- Sem réplicas: cada cenário foi planejado para 1 execução. Variância real
-  exigiria ≥ 3 repetições; o projeto registra a limitação em vez de inventar
-  intervalo de confiança.
-- O MNIST é pequeno: o custo de transferência CPU→GPU é relevante e reduz o
-  speedup em relação a datasets grandes.
+- Nós são compartilhados: contenção de terceiros não é controlável. Mitigação:
+  mediana + desvio padrão + CV registrado.
+- n=3 é o mínimo estatístico, não uma amostra grande. Os intervalos serão
+  largos — isso é honesto e fica visível no relatório.
+- O MNIST é pequeno: o custo fixo por época pesa, e o speedup tende a ser menor
+  que em modelos maiores.
+- Driver NVIDIA (`550.54.14`) e bibliotecas do wheel não são fixados pelo
+  projeto; são apenas registrados.

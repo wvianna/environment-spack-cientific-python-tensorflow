@@ -1,0 +1,37 @@
+\section{Conclusão}
+\label{sec:conclusion}
+
+Este trabalho construiu um ambiente reproduzível para TensorFlow em um cluster
+HPC gerenciado por Slurm e, sobre ele, executou uma comparação controlada de
+desempenho entre CPU e GPU. O objetivo proposto foi atingido: o ganho do
+acelerador foi medido com incerteza quantificada e atribuído ao dispositivo, não
+ao hardware do nó.
+
+Os resultados principais são: \emph{speedup} de $4{,}12\times$ (IC~95\%:
+$4{,}08$--$4{,}17\times$) no mesmo nó físico, com redução de tempo de
+$75{,}76\%$; coeficientes de variação entre $0{,}37\%$ e $2{,}31\%$, indicando
+medição estável; e qualidade preditiva equivalente entre os modelos, com
+diferença de $0{,}17$ ponto percentual na acurácia de teste. A aceleração é
+moderada em termos absolutos, e a discussão delimitou por que: modelo pequeno,
+lote reduzido e conjunto de dados compacto elevam o peso relativo do custo fixo
+por passo.
+
+Duas contribuições de natureza metodológica emergiram durante a execução. A
+primeira é o controle de paralelismo em três níveis independentes, que impediu a
+propagação de sobrecarga de \emph{threads} do ambiente de submissão para a
+alocação. A segunda é o protocolo de aquecimento e medição em uma única chamada
+por épocas, que eliminou viés de $5{,}5\times$ na primeira época. Ambas foram
+descobertas por auditoria dos registros de execução, e não por inspeção do
+resultado final --- observação que reforça o valor de instrumentar a medição,
+além de reportá-la.
+
+Como trabalhos futuros, indicam-se: ampliar o número de repetições para reduzir
+a largura dos intervalos de confiança, com custo proporcional em fila;
+estender o estudo a arquiteturas e conjuntos de dados maiores, onde a hipótese de
+amortização do custo fixo pode ser testada quantitativamente; medir consumo de
+energia, ausente aqui, o que permitiria discutir eficiência além de velocidade; e
+avaliar o ganho de treinamento com precisão mista, que altera a proporção entre
+carga computacional e tráfego de memória. Por fim, a estrutura de validação
+adotada --- evidência por tecnologia, com distinção explícita entre detecção e
+uso efetivo --- pode ser reutilizada como modelo para outros ambientes
+científicos em clusters institucionais.

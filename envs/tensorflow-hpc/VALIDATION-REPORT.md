@@ -2,169 +2,131 @@
 
 > Regra aplicada: nenhum `APROVADO` sem log ou artefato citado.
 > Ausência de hardware = `PENDENTE`, nunca `APROVADO`.
+> Metodologia v2 (3 repetições, threads derivados da alocação).
 
-Data: 2026-12-11 · Nó das validações locais: `mgt1`
+Data: 2026-12-11 · Nós: `mgt1` (login), `vasco-da-gama` (cpu),
+`pedro-alvares-cabral` (gpu)
 
 ## 1. Sumário
 
 | # | Verificação | Status | Evidência |
 |---|---|---|---|
 | 1 | Python executa no ambiente | `APROVADO` | `python -V` → 3.11.7 |
-| 2 | TensorFlow pode ser importado | `APROVADO` | `results/smoke/check_tensorflow.json` |
-| 3 | TensorFlow lista dispositivos | `APROVADO` | idem (`physical_devices: ["CPU:0"]`) |
-| 4 | Treino pequeno funciona em CPU | `APROVADO` | `results/smoke/history.json` |
-| 5 | Treino funciona em GPU | `PENDENTE` | job 27254/27256 na fila |
-| 6 | GPU efetivamente utilizada | `PENDENTE` | requer `check_gpu.json` do nó GPU |
-| 7 | Modelo salva e carrega | `APROVADO` | `results/smoke/model.keras` + `test_inference.py` |
-| 8 | Inferência funciona | `APROVADO` | `results/smoke/prediction.json` |
-| 9 | Métricas de avaliação produzidas | `APROVADO` | `results/smoke/metrics.json` |
-| 10 | Resultados podem ser comparados | `APROVADO` (mecanismo) | `results/smoke/COMPARISON.md` |
+| 2 | TensorFlow pode ser importado | `APROVADO` | `results/*/check_tensorflow.json` |
+| 3 | TensorFlow lista dispositivos | `APROVADO` | `results/c-job27273/check_gpu.json` (CPU+GPU) |
+| 4 | Treino funciona em CPU | `APROVADO` | jobs 27272, 27274 — 3 repetições cada |
+| 5 | Treino funciona em GPU | `APROVADO` | job 27273 — 3 repetições, `ExitCode 0:0` |
+| 6 | GPU efetivamente utilizada | `APROVADO` | `check_gpu.json` → `PASS`, 92% de utilização |
+| 7 | Modelo salva e carrega | `APROVADO` | `results/*/model.keras` + `test_inference.py` |
+| 8 | Inferência funciona | `APROVADO` | `results/*/prediction.json` |
+| 9 | Métricas de avaliação produzidas | `APROVADO` | `results/*/metrics.json` (10 000 amostras) |
+| 10 | Resultados comparáveis | `APROVADO` | `results/COMPARISON.md` — 4,12× (IC95 4,08–4,17) |
+| 11 | Threads coerentes com a alocação | `APROVADO` | `omp_num_threads=8` com `cpus=8` nos três jobs |
+| 12 | Dispersão quantificada | `APROVADO` | CV 0,37–2,31%; s e IC95 em `COMPARISON.md` |
 
-Total local: **8 aprovados, 0 reprovados, 2 pendentes**.
+**12 aprovados, 0 reprovados, 0 pendentes.**
 
-## 2. Detalhe das validações executadas
+O item 11 estava `REPROVADO` na rodada anterior; a correção em
+`env-common.sh`, `utils.resolve_threads` e `utils.setup_tensorflow_runtime` foi
+validada em campo.
 
-### V1 — Python do ambiente
-
-```text
-$ venv/bin/python -V
-Python 3.11.7
-```
-
-`venv/bin/python` é um symlink para o Python do Spack na view, com `RPATH` para
-as bibliotecas da árvore (`readelf -d` confirmado).
-
-Arquivo: `requirements.lock.txt` registra 45 pacotes pip.
-
-### V2/V3 — TensorFlow e dispositivos
+## 2. Ambiente
 
 ```text
 versão     : 2.18.0
 Keras      : 3.6.0
-build CUDA : True
-CUDA build : 12.5.1
-cuDNN build: 9
-solicitado : cpu
-físicos    : ['CPU:/physical_device:CPU:0']
-GPUs       : nenhuma
-CUDA_VISIBLE_DEVICES=''
-RESULTADO: OK (somente CPU disponível)
+build CUDA : 12.5.1
+cuDNN      : 9
+dispositivos (login) : ['CPU:0']
+dispositivos (nó GPU) : ['CPU:0', 'GPU:0']
 ```
 
-O `CUDA_VISIBLE_DEVICES=''` prova que o mascaramento para CPU funciona mesmo em
-nó que tenha GPU — é o mecanismo testado em campo no cenário B.
+`requirements.lock.txt` fixa 45 pacotes pip; `spack.lock` fixa a base
+científica. `keras==3.6.0` é deliberado (ADR-004): Keras ≥ 3.16 exige NumPy ≥ 2
+para `model.save()`, e o NumPy 1.26.4 vem da árvore Spack.
 
-### V4 — Treino em CPU
+## 3. GPU: uso efetivo
 
-Smoke test, 1 época, 2 000 amostras:
+Job `27273` (cenário C), `results/c-job27273/check_gpu.json`:
 
 ```text
-[train] treino=2000 validação=500
-[train] warm-up: 2 batches em 1.062s
-[train] época 1/1 loss=1.5529 acc=0.5690 val_loss=0.7583 val_acc=0.7820 tempo=0.893s
-[train] tempo total de treino: 0.893s (0.893s/época)
+result     : PASS
+GPU        : NVIDIA A2, GPU-385b9e19-…, driver 550.54.14, 15356 MiB, cc 8.6
+CUDA       : build 12.5.1, cuDNN 9
+memória    : peak 64,0 MB (TensorFlow); 336 MB pelo nvidia-smi
+utilização : máximo 92% durante train_on_batch
 ```
 
-> Este número **não** valida desempenho: conjunto reduzido, nó de login.
+Critério de `PASS` (ambos satisfeitos):
 
-### V5/V6 — GPU (PENDENTE)
+1. `get_memory_info("GPU:0")["peak"] > 0` → 64 MB;
+2. `max_utilization_percent > 0` **ou** `max_memory_used_mb > 0` → 92% / 336 MB.
 
-Não executável em `mgt1` (`nvidia-smi` falha por ausência de driver/dispositivo).
-Delegado aos jobs:
+Detecção isolada não promove para `PASS`.
 
-| Job | Script | Evidência esperada |
+Mascaramento verificado no cenário B (job 27274, mesmo nó com GPU):
+`CUDA_VISIBLE_DEVICES=''` e `physical_devices=['CPU:0']`.
+
+## 4. Metodologia validada
+
+| Controle | Verificação | Resultado |
 |---|---|---|
-| 27254 | `slurm/check_gpu.slurm` | `results/gpu-check-27254/check_gpu.json` com `"result": "PASS"` |
-| 27256 | `slurm/mnist_gpu.slurm` | `results/c-job27256/check_gpu.json` |
+| Threads = CPUs alocados | `slurm-context.txt` dos 3 jobs | 8 = 8 ✔ |
+| Origem das threads registrada | `metadata.json` | `threads_source="--threads"` ✔ |
+| Repetições | `metadata.json` | `repeats=3`, 3 entradas em `timing.repetitions` ✔ |
+| Semente constante | `history.json` comparações | A e B deram acurácia idêntica ✔ |
+| Aquecimento fora do total | `timing.repetitions[].warmup_seconds` presente | ✔ |
+| Época 1 sem retraçado | épocas 1 vs 2–5 | +2,8% a +3,9% (v1 era 5,5×) ✔ |
 
-`check_gpu.py` exige **duas** condições simultâneas para `PASS`:
+O aquecimento passou a usar `fit(epochs=1)` sobre o conjunto completo com
+`validation_data`, e a medição usa um único `fit(epochs=5)` com callback de
+cronometragem — sem retraçado entre épocas.
 
-1. `tf.config.experimental.get_memory_info("GPU:0")["peak"] > 0`
-   (memória alocada no dispositivo);
-2. `max_utilization_percent > 0` **ou** `max_memory_used_mb > 0` amostrados por
-   `nvidia-smi` durante `train_on_batch`.
-
-Detecção isolada **não** promove para `PASS`.
-
-### V7 — Persistência
-
-`results/smoke/model.keras` criado e recarregado por `evaluate.py` e
-`predict.py`. Além disso, `tests/test_inference.py::test_modelo_pode_ser_recarregado`
-compara predições antes e depois com `np.allclose(atol=1e-6)`.
-
-### V8 — Inferência
-
-```text
-[predict] entrada: teste[0]
-[predict] rótulo real: 7
-[predict] predição: 7 (0.8785)
-[predict]   classe 7: 0.8785
-[predict]   classe 9: 0.0446
-[predict]   classe 2: 0.0176
-```
-
-Artefatos: `prediction.json`, `prediction.png`.
-
-### V9 — Métricas de avaliação
-
-```text
-[evaluate] amostras de teste=500
-[evaluate] acurácia de teste = 0.7520
-[evaluate] macro-F1 = 0.7349
-```
-
-Artefatos: `metrics.json` (matriz de confusão 10×10, métricas por classe),
-`confusion_matrix.png`, `classification_report.txt`, `misclassified.png`.
-
-### V10 — Comparação
-
-`scripts/compare_results.py` executado sobre `results/smoke`, gerando
-`COMPARISON.md` com tabela, aviso explícito de que o speedup não é calculável
-com um cenário só, e 2 figuras. O mecanismo está validado; o dado numérico
-depende dos jobs.
-
-## 3. Suíte automatizada
+## 5. Suíte automatizada
 
 ```text
 $ python -m pytest tests -q
-.................                                                        [100%]
-17 passed in 6.41s
+...............................                                          [100%]
+31 passed in 6.73s
 ```
 
 | Arquivo | Testes | Cobre |
 |---|---|---|
-| `tests/test_data.py` | 6 | splits presentes, tamanhos (50k/10k/10k), shape `(28,28,1)`, faixa `[0,1]`, ausência de sobreposição, erro claro sem arquivo, normalização |
-| `tests/test_model.py` | 6 | `input_shape`, `output_shape`, params > 0, loss correta, 1 época em CPU com loss finita, softmax soma 1, summary |
-| `tests/test_inference.py` | 5 | arquivo salvo existe, recarregar preserva predições, classe válida, inferência em lote, soma das probabilidades |
+| `tests/test_data.py` | 6 | splits, tamanhos 50k/10k/10k, shape, faixa `[0,1]`, ausência de sobreposição, erro sem arquivo |
+| `tests/test_model.py` | 6 | shapes, loss, 1 época em CPU, softmax soma 1, summary |
+| `tests/test_inference.py` | 5 | salvar/recarregar preserva predições, classe válida, lote |
+| `tests/test_statistics.py` | 14 | `describe()` conferido à mão, n=1 sem dispersão inventada, `t(2)=4,303`, precedência de threads, propagação de incerteza do speedup, exclusão de configurações incompatíveis |
 
-## 4. Verificações estáticas
+## 6. Verificações estáticas
 
 | Item | Resultado |
 |---|---|
 | `bash -n` em todos os `.sh` e `.slurm` | OK |
-| `sbatch --test-only` nos 3 scripts | OK — alocação coerente |
-| `spack -e "$ENV" find` | todas as specs `[+]` (nenhuma a compilar) |
+| `sbatch --test-only` | OK |
+| `spack -e "$ENV" find` | todas as specs `[+]` |
 | `.gitignore` cobre `venv/`, `data/*.npz`, `logs/`, `results/*/`, `.spack-env/` | OK |
+| Guarda anti-download em job | OK (abortou com `SLURM_JOB_ID` simulado) |
 
-## 5. Limitações declaradas
+## 7. Limitações
 
-1. Smoke test roda em `mgt1`; tempos não são evidência de desempenho.
-2. GPU não validada nesta sessão — hardware ausente no nó de login.
-3. Amostras reduzidas no smoke (2 000/500/500) — não comparáveis com o
-   experimento completo (50 000/10 000/10 000).
-4. Sem réplicas por cenário: variância não caracterizada.
-5. Driver NVIDIA não registrado ainda; virá em `check_gpu.json`.
+1. n=3 por cenário — mínimo para desvio padrão amostral.
+2. Nós compartilhados: contenção não controlável; mitigada por mediana e CV.
+3. Aquecimento treina 1 época extra descartada; simétrico entre cenários.
+4. Driver NVIDIA e libs do wheel são registrados, não fixados.
+5. Acurácia de C difere de A/B em 0,17 p.p. — compatível com não-determinismo do
+   cuDNN, não com dados diferentes (A e B deram números idênticos).
 
-## 6. Como completar as pendências
+## 8. Como reproduzir
 
 ```bash
 cd ~/spack/env-skill/envs/tensorflow-hpc
-squeue -u $USER
-# ao terminarem:
-sacct -j 27254,27255,27256,27257 --format=JobID,JobName,State,Elapsed,ExitCode
-cat results/gpu-check-*/check_gpu.json
+source scripts/env-common.sh
+python -m pytest tests -q
+sbatch slurm/mnist_cpu.slurm
+sbatch slurm/mnist_gpu.slurm
+sbatch --export=ALL,TF_DEVICE=cpu --job-name=tf-mnist-gpunode-cpu slurm/mnist_gpu.slurm
 python scripts/compare_results.py --results-dir results
 ```
 
-Depois, atualizar este arquivo marcando V5/V6 como `APROVADO`/`REPROVADO`
-conforme o conteúdo real de `check_gpu.json`, e preencher `docs/RESULTS.md` §1.3.
+Conferir em cada nova execução: `check_gpu.json` → `PASS`,
+`slurm-context.txt` → `omp_num_threads` igual ao `cpus` alocado.

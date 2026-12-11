@@ -3,13 +3,17 @@
 #SBATCH --partition=cpu
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=16
+#SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
 #SBATCH --time=01:00:00
 #SBATCH --output=logs/slurm-%x-%j.out
 #SBATCH --error=logs/slurm-%x-%j.err
 #
 # Experimento A — treino em CPU na partição `cpu`.
+#
+# 8 CPUs por tarefa, igual aos cenários B e C, para que A × B isole apenas a
+# diferença entre nós (e B × C isole apenas o dispositivo). Com números
+# diferentes de threads, os tempos não seriam comparáveis.
 #
 # Submissão (a partir de envs/tensorflow-hpc):
 #   mkdir -p logs
@@ -46,6 +50,7 @@ source scripts/env-common.sh
   echo "gres=${SLURM_JOB_GRES:-nenhum}"
   echo "cuda_visible_devices=(vazio por construção para CPU)"
   echo "omp_num_threads=$OMP_NUM_THREADS"
+  echo "threads_repeats=$(grep -E '^(repeats|threads):' configs/mnist.yaml | tr '\n' ' ')"
 } | tee "$OUT_DIR/slurm-context.txt"
 
 echo "== sanidade =="
@@ -58,12 +63,13 @@ if [[ ! -f data/mnist.npz ]]; then
   exit 4
 fi
 
-echo "== treino =="
+echo "== treino (3 repetições, threads=$SLURM_CPUS_PER_TASK) =="
 python src/train.py \
   --device cpu \
   --config configs/mnist.yaml \
   --out-dir "$OUT_DIR" \
-  --run-name "$RUN_NAME"
+  --run-name "$RUN_NAME" \
+  --threads "$SLURM_CPUS_PER_TASK"
 
 echo "== avaliação =="
 python src/evaluate.py --out-dir "$OUT_DIR"

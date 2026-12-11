@@ -7,9 +7,19 @@ epochs: 5
 batch_size: 128
 learning_rate: 0.001
 
-# Passos de aquecimento antes de medir: compilam o grafo e inicializam o
-# runtime CUDA. Sem eles, a época 1 absorveria esse custo e o speedup seria
-# artificialmente favorável a quem tem menos overhead de inicialização.
+# Repetições completas do treino por execução.
+# 3 é o mínimo para estimar dispersão (desvio padrão amostral precisa de n-1
+# graus de liberdade). O relatório usa mediana e desvio padrão entre repetições,
+# nunca uma única execução.
+repeats: 3
+
+# Threads de CPU. null = deriva de SLURM_CPUS_PER_TASK dentro de um job;
+# fora de job cai para nproc. Preencher FIXA o valor e ignora o Slurm.
+threads: null
+
+# Aquecimento: batches passados por `model.fit` antes de medir.
+# Usa o mesmo caminho de código do laço medido — `train_on_batch` não traça a
+# tf.function usada por `fit` e deixava o custo de compilação na época 1.
 warmup_batches: 20
 
 data_dir: data

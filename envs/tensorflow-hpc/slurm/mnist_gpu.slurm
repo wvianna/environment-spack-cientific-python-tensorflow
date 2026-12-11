@@ -58,6 +58,7 @@ source scripts/env-common.sh
   echo "gres=${SLURM_JOB_GRES:-nenhum}"
   echo "cuda_visible_devices=${CUDA_VISIBLE_DEVICES:-<herdado>}"
   echo "omp_num_threads=$OMP_NUM_THREADS"
+  echo "threads_repeats=$(grep -E '^(repeats|threads):' configs/mnist.yaml | tr '\n' ' ')"
   echo "nvidia_smi=$(nvidia-smi -L 2>&1 | head -n 2 | tr '\n' ' ')"
 } | tee "$OUT_DIR/slurm-context.txt"
 
@@ -75,12 +76,13 @@ if [[ ! -f data/mnist.npz ]]; then
   exit 4
 fi
 
-echo "== treino (device=$TF_DEVICE) =="
+echo "== treino (device=$TF_DEVICE, 3 repetições, threads=$SLURM_CPUS_PER_TASK) =="
 python src/train.py \
   --device "$TF_DEVICE" \
   --config configs/mnist.yaml \
   --out-dir "$OUT_DIR" \
-  --run-name "$RUN_NAME"
+  --run-name "$RUN_NAME" \
+  --threads "$SLURM_CPUS_PER_TASK"
 
 echo "== avaliação =="
 python src/evaluate.py --out-dir "$OUT_DIR"

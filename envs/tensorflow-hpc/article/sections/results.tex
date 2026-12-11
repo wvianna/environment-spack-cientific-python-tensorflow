@@ -1,0 +1,225 @@
+\section{Resultados}
+\label{sec:results}
+
+\subsection{Validação do ambiente}
+
+O ambiente foi validado em camadas, com evidência registrada para cada uma. A
+Tabela~\ref{tab:validacao} resume o resultado: todas as verificações previstas
+foram executadas com sucesso, sem pendências ao final.
+
+\begin{table}[H]
+\centering
+\caption{Verificações de validação do ambiente e de uso efetivo do acelerador.}
+\label{tab:validacao}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lp{14mm}p{58mm}@{}}
+\toprule
+\textbf{Verificação} & \textbf{Resultado} & \textbf{Evidência} \\
+\midrule
+Python e bibliotecas científicas   & aprovado & versões registradas no manifesto e no \emph{lock} \\
+Importação do TensorFlow           & aprovado & 2.18.0, Keras 3.6.0, CUDA 12.5.1, cuDNN 9 \\
+Listagem de dispositivos           & aprovado & CPU e GPU reconhecidas no nó da GPU \\
+Treinamento em CPU                 & aprovado & três repetições completas \\
+Treinamento em GPU                 & aprovado & três repetições completas \\
+Uso efetivo da GPU                 & aprovado & 92\% de utilização e 336 MB observados \\
+Persistência e recarga do modelo   & aprovado & predições idênticas antes e depois \\
+Inferência e métricas              & aprovado & dez mil amostras de teste avaliadas \\
+Coerência de \emph{threads}        & aprovado & 8 \emph{threads} com 8 CPUs nos três cenários \\
+Suíte automatizada                 & aprovado & 31 testes \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A verificação de uso efetivo merece comentário. Detectar a GPU é condição
+necessária, mas não suficiente: o dispositivo pode estar visível e permanecer
+ocioso. O teste adotado exige duas evidências independentes --- memória alocada no
+dispositivo, medida pela API do \emph{framework}, e utilização não nula, amostrada
+pelo utilitário do fabricante durante o treinamento. No cenário de GPU,
+observaram-se pico de 64 MB alocados pelo \emph{framework}, 336 MB reportados
+pelo utilitário e utilização máxima de 92\%. O acelerador identificado foi
+NVIDIA A2, com \emph{driver} 550.54.14 e capacidade de computação 8.6. No cenário
+B, executado no mesmo nó, o TensorFlow listou apenas a CPU, confirmando que o
+mascaramento funcionou.
+
+\subsection{Tempos de treinamento}
+\label{sec:tempos}
+
+A Tabela~\ref{tab:tempos} apresenta a estatística dos tempos totais. As três
+repetições de cada cenário foram executadas em \emph{jobs} distintos, com códigos
+de retorno nulos. A dispersão observada é baixa: o coeficiente de variação varia
+de $0{,}37\%$ (GPU) a $2{,}31\%$ (CPU em nó de CPU).
+
+\begin{table}[H]
+\centering
+\caption{Tempo total de treinamento por cenário, em segundos, com três
+repetições. $s$ é o desvio padrão amostral, CV o coeficiente de variação e IC~95\%
+o intervalo de confiança da média.}
+\label{tab:tempos}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Cenário} & \textbf{Mediana} & \textbf{Média} & \textbf{$s$} & \textbf{CV (\%)}
+                 & \textbf{Mín.} & \textbf{Máx.} & \textbf{IC 95\%} \\
+\midrule
+A --- CPU            & 20,758 & 20,724 & 0,479 & 2,31 & 20,228 & 21,185 & 19,53--21,91 \\
+B --- CPU/nó GPU     & 21,595 & 21,599 & 0,205 & 0,95 & 21,396 & 21,807 & 21,09--22,11 \\
+C --- GPU            & \textbf{5,235} & 5,231 & 0,019 & 0,37 & 5,209 & 5,247 & 5,18--5,28 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+No regime estacionário --- soma das épocas 2 a 5 ---, os valores medianos foram
+16,427~s (A), 17,143~s (B) e 4,103~s (C), com coeficientes de variação de
+$3{,}02\%$, $0{,}83\%$ e $0{,}49\%$, respectivamente. A Figura~\ref{fig:tempo}
+compara os tempos totais com barra de desvio padrão, e a
+Figura~\ref{fig:rep} mostra as repetições individuais em escala logarítmica.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\textwidth]{fig-tempo.png}
+\caption{Tempo total de treinamento por cenário. A barra representa a mediana de
+três repetições e a linha de erro, o desvio padrão amostral. O eixo vertical
+inicia em zero.}
+\label{fig:tempo}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\textwidth]{fig-rep.png}
+\caption{Repetições individuais por execução, em escala logarítmica. O losango
+indica a média e a barra vertical, o desvio padrão. O coeficiente de variação
+anotado quantifica a estabilidade de cada medição.}
+\label{fig:rep}
+\end{figure}
+
+\subsection{\emph{Speedup}}
+\label{sec:speedup}
+
+O resultado principal, obtido no mesmo nó físico (B--C), é
+
+\begin{equation}
+S = \frac{21{,}595}{5{,}235} = 4{,}12\times,
+\end{equation}
+
+\noindent com intervalo de confiança de 95\% entre $4{,}08\times$ e
+$4{,}17\times$, o que corresponde a incerteza relativa propagada de
+$\pm 1{,}0\%$ pela Equação~\eqref{eq:propagacao}. A redução de tempo é de
+$75{,}76\%$. No regime estacionário, o \emph{speedup} é de $4{,}18\times$.
+
+Para referência, a razão entre o nó de CPU e a GPU (A--C) é de $3{,}96\times$,
+com intervalo de $3{,}87$--$4{,}06\times$. A diferença entre $4{,}12$ e $3{,}96$
+não expressa superioridade do acelerador: expressa que o nó de CPU utilizado é
+ligeiramente mais rápido que o nó da GPU quando ambos executam apenas em CPU
+($20{,}758$~s contra $21{,}595$~s). Esse é exatamente o efeito que o desenho com
+três cenários permite separar, e ilustra por que comparações que usam apenas
+máquinas distintas podem subestimar o ganho do acelerador.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.55\textwidth]{fig-speedup.png}
+\caption{\emph{Speedup} do par no mesmo nó. A barra de erro corresponde ao
+intervalo de confiança de 95\% obtido por propagação de incerteza; a linha
+pontilhada marca a paridade ($S = 1$).}
+\label{fig:speedup}
+\end{figure}
+
+\subsection{Qualidade dos modelos}
+
+A aceleração só é interpretável se os modelos comparados tiverem qualidade
+equivalente. A Tabela~\ref{tab:qualidade} mostra que sim: a diferença de acurácia
+de teste entre GPU e CPU é de $0{,}17$ ponto percentual, e a diferença no número
+de erros é de 17 amostras em dez mil.
+
+\begin{table}[H]
+\centering
+\caption{Métricas de avaliação no conjunto de teste (10 mil amostras), intocado
+durante o treinamento.}
+\label{tab:qualidade}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Métrica} & \textbf{A (CPU)} & \textbf{B (CPU/nó GPU)} & \textbf{C (GPU)} \\
+\midrule
+Acurácia de teste        & 0,9895 & 0,9895 & \textbf{0,9912} \\
+Macro-F1                 & 0,9894 & 0,9894 & \textbf{0,9911} \\
+Erros em 10 mil amostras & 105    & 105    & \textbf{88} \\
+Acurácia de validação    & 0,9863 & 0,9863 & 0,9871 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Um resultado merece destaque como controle interno de reprodutibilidade: os
+cenários A e B produziram acurácia de teste \emph{idêntica}, com o mesmo número de
+erros, embora tenham executado em máquinas diferentes. Isso indica que dados,
+semente e caminho de código são determinísticos. A diferença observada em C é
+compatível com o não-determinismo de seleção de algoritmo nas bibliotecas de GPU,
+e não com dados distintos.
+
+A Figura~\ref{fig:confusao} apresenta a matriz de confusão do cenário C. Os erros
+concentram-se entre classes visualmente próximas, padrão esperado para este
+conjunto.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.62\textwidth]{fig-confusao.png}
+\caption{Matriz de confusão do modelo treinado em GPU, avaliado em dez mil
+amostras de teste.}
+\label{fig:confusao}
+\end{figure}
+
+\subsection{Convergência e perfil por época}
+\label{sec:epochs}
+
+As Figuras~\ref{fig:loss} e~\ref{fig:acc} mostram a evolução da perda e da
+acurácia ao longo das cinco épocas. Todos os cenários convergem para patamares
+equivalentes, com acurácia de validação acima de $0{,}98$ a partir da segunda
+época.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.80\textwidth]{fig-loss.png}
+\caption{Evolução da função de perda, por cenário, em treino e validação.}
+\label{fig:loss}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.80\textwidth]{fig-acc.png}
+\caption{Evolução da acurácia, por cenário, em treino e validação. O eixo
+vertical está truncado em $0{,}8$ para evidenciar a região de convergência.}
+\label{fig:acc}
+\end{figure}
+
+O perfil temporal por época fornece a evidência da correção descrita na
+Seção~\ref{sec:warmup}. A Tabela~\ref{tab:epocas} mostra os tempos da primeira
+repetição de cada cenário. A época 1 excede a média das épocas 2 a 5 em apenas
+$3{,}9\%$ (A), $3{,}5\%$ (B) e $2{,}8\%$ (C). Na versão anterior do protocolo,
+essa mesma razão era de aproximadamente $5{,}5\times$ no cenário de GPU, o que
+teria penalizado o acelerador de forma artificial e reduzido o \emph{speedup}
+reportado.
+
+\begin{table}[H]
+\centering
+\caption{Tempo por época, em segundos, na primeira repetição de cada cenário.}
+\label{tab:epocas}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Cenário} & \textbf{Época 1} & \textbf{Época 2} & \textbf{Época 3}
+                 & \textbf{Época 4} & \textbf{Época 5} & \textbf{Ép.~1 vs 2--5} \\
+\midrule
+A & 4,276 & 4,145 & 4,097 & 4,085 & 4,099 & $+3{,}9\%$ \\
+B & 4,397 & 4,364 & 4,273 & 4,248 & 4,259 & $+3{,}5\%$ \\
+C & 1,054 & 1,023 & 1,019 & 1,017 & 1,020 & $+2{,}8\%$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Observa-se ainda que, na época 1 do protocolo corrigido, o tempo de GPU
+(1,054~s) já é substancialmente menor que o de CPU (4,397~s). No protocolo
+anterior, a época 1 da GPU era \emph{mais lenta} que a da CPU, o que ilustra como
+um defeito de aquecimento pode inverter a conclusão de um experimento.

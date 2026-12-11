@@ -1,0 +1,144 @@
+\documentclass[11pt,a4paper]{article}
+
+% Codificação e fontes. O cluster nao possui as fontes T1 (ec) do pdfTeX,
+% portanto o documento e compilavel com LuaLaTeX/XeLaTeX (fontspec) e tambem
+% com pdfLaTeX (sem T1, usando as fontes OT1 padrao).
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+\else
+  \usepackage{fontspec}
+\fi
+
+% O cluster nao possui os arquivos de idioma do babel (brazil.ldf/portuges.ldf),
+% portanto nao ha padroes de hifenizacao em portugues. Sem eles, palavras longas
+% nao quebram e produzem overfull hbox. As providencias abaixo compensam:
+%  - lista explicita de hifenizacao para os termos recorrentes;
+%  - tolerancia maior e emergencystretch, que redistribuem espaco entre palavras.
+\hyphenation{
+  ins-ta-la-dos ma-nu-al-men-te de-cla-ra-veis
+  re-pro-du-ti-bi-li-da-de pro-ce-d i-men-to
+  trans-fe-ren-cia ca-rac-te-ris-ti-ca e-qui-va-len-te
+  com-paracao com-pu-ta-cio-nal es-pe-ci-fi-ca-ção
+  apro-xi-ma-da-men-te sig-ni-fi-ca-ti-va pro-por-cio-nal-men-te
+  in-ter-pre-ta-vel cons-tru-cao con-cre-ti-za-da
+  ava-liacao apos-terior-men-te
+}
+\setlength{\emergencystretch}{5em}
+\tolerance=2500
+\hbadness=2500
+
+% Reduz um diagrama TikZ somente quando ele excede a largura da linha.
+% Evita tanto o overfull hbox quanto o aumento desnecessario de figuras menores.
+\newcommand{\fitwidth}[1]{%
+  \resizebox{\ifdim\width>\linewidth\linewidth\else\width\fi}{!}{#1}}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{array}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds}
+\usepackage{xcolor}
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf}
+\usepackage{hyperref}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=black,
+  urlcolor=blue,
+  pdftitle={Ambiente Spack reproduzível com TensorFlow para comparação CPU x GPU em cluster HPC},
+  pdfauthor={William da Silva Vianna},
+}
+
+% ---------------------------------------------------------------------------
+% Estilos dos diagramas
+% ---------------------------------------------------------------------------
+\tikzset{
+  caixa/.style={
+    draw=black!70, rounded corners=2pt, align=center,
+    font=\footnotesize, inner sep=4pt, minimum height=8mm
+  },
+  camada/.style={
+    draw=black!60, rounded corners=3pt, align=left,
+    font=\scriptsize, inner sep=6pt
+  },
+  seta/.style={-{Latex[length=1.6mm]}, draw=black!70, thick},
+  setafina/.style={-{Latex[length=1.4mm]}, draw=black!55},
+  rotulo/.style={font=\scriptsize\itshape, inner sep=2pt}
+}
+
+% Cores discretas para diferenciar camadas
+\definecolor{corSpack}{HTML}{E8EEF7}
+\definecolor{corPy}{HTML}{EAF4EA}
+\definecolor{corDados}{HTML}{FDF2E3}
+\definecolor{corHW}{HTML}{F3EAF6}
+\definecolor{corGPU}{HTML}{E6F2F8}
+
+\title{\textbf{Ambiente Spack reproduzível com TensorFlow para comparação\\
+controlada de desempenho entre CPU e GPU em cluster HPC}}
+
+\author{William da Silva Vianna}
+\date{2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+\noindent
+A comparação de desempenho entre CPU e GPU em aprendizado profundo é
+frequentemente relatada sem controle das variáveis que afetam a medição, o que
+produz ganhos irreproduzíveis e, por vezes, artefatos de configuração. Este
+trabalho descreve a construção de um ambiente de software reproduzível para
+TensorFlow em um cluster HPC gerenciado por Slurm, com base no gerenciador de
+pacotes Spack, e um protocolo de medição que isola o efeito do dispositivo. O
+ambiente foi derivado de um inventário somente leitura da infraestrutura, sem
+alteração de instalações institucionais, e versionado por manifesto
+(\texttt{spack.yaml}) e decisão concretizada (\texttt{spack.lock}). O estudo de
+caso é uma rede neural convolucional de 225\,034 parâmetros aplicada ao conjunto
+MNIST. Três cenários foram executados com 8 CPUs cada e 3 repetições: CPU em nó
+de CPU, CPU no nó da GPU e GPU no nó da GPU. O par no mesmo nó físico é o que
+isola o dispositivo, evitando confundir o efeito da GPU com a diferença de
+hardware entre máquinas. Os tempos medianos foram $20{,}758 \pm 0{,}479$~s,
+$21{,}595 \pm 0{,}205$~s e $5{,}235 \pm 0{,}019$~s, respectivamente. O
+\emph{speedup} GPU/CPU no mesmo nó foi de $4{,}12\times$ (IC~95\%:
+$4{,}08$--$4{,}17\times$), com propagação de incerteza de $\pm 1{,}0\%$, e a
+acurácia de teste permaneceu equivalente ($0{,}9912$ contra $0{,}9895$). O
+trabalho também documenta duas falhas metodológicas detectadas durante a
+própria execução --- sobrecarga de \emph{threads} herdada do ambiente de
+submissão e aquecimento que não cobria a função de validação --- e as correções
+que eliminaram viés de $5{,}5\times$ na primeira época. O ambiente, os
+\emph{scripts} e os registros de execução são públicos e permitem repetir cada
+medição.
+
+\vspace{0.5em}
+\noindent\textbf{Palavras-chave:} computação de alto desempenho; Spack;
+TensorFlow; GPU; reprodutibilidade; benchmark.
+\end{abstract}
+
+\input{sections/introduction}
+\input{sections/literature}
+\input{sections/methodology}
+\input{sections/results}
+\input{sections/discussion}
+\input{sections/conclusion}
+
+\section*{Disponibilidade de código e dados}
+\addcontentsline{toc}{section}{Disponibilidade de código e dados}
+
+O ambiente completo --- manifesto Spack, \emph{lock}, ambiente Python,
+\emph{scripts} de treinamento e avaliação, \emph{jobs} Slurm, registros de
+execução e documentação --- encontra-se em
+\url{https://github.com/wvianna/skills-agents}, no diretório
+\texttt{envs/tensorflow-hpc}. O conjunto MNIST não é versionado; é reconstruído
+por \emph{script} a partir da origem oficial, com verificação SHA-256.
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}

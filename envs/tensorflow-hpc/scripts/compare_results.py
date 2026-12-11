@@ -3,8 +3,19 @@
 
 Lê ``results/*/metadata.json`` (e ``metrics.json`` quando existe) e produz:
 
-    results/COMPARISON.md       — tabela consolidada + speedup
-    results/comparison/*.png    — curvas de perda/acurácia, tempos, speedup
+    results/COMPARISON.md       — tabela consolidada, estatística e speedup
+    results/comparison/*.png    — curvas, tempos com erro, speedup
+
+Estatística aplicada
+--------------------
+Cada execução roda ``repeats`` treinos completos. O comparador trata essas
+repetições como **amostras** e reporta:
+
+- mediana (robusta a um pico de contenção do nó compartilhado);
+- média e **desvio padrão amostral** (n−1 graus de liberdade);
+- coeficiente de variação (CV = s / x̄), que mostra se a medição é confiável;
+- intervalo de confiança de 95% via distribuição *t* de Student;
+- speedup com **propagação de incerteza** (σ_S/S = √((σc/Tc)² + (σg/Tg)²)).
 
 Regra: o relatório só usa números efetivamente medidos. Se faltar um cenário,
 ele aparece como ausente na tabela — nunca é estimado.
@@ -13,13 +24,34 @@ ele aparece como ausente na tabela — nunca é estimado.
 from __future__ import annotations
 
 import argparse
-import json
+import math
+import statistics
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import utils  # noqa: E402
+
+# Valores críticos de t de Student para 95% bicaudal.
+# Evita dependência de SciPy apenas para um número usado em 5 comparações.
+T_CRITICAL_95 = {
+    1: 12.706,
+    2: 4.303,
+    3: 3.182,
+    4: 2.776,
+    5: 2.571,
+    6: 2.447,
+    7: 2.365,
+    8: 2.306,
+    9: 2.262,
+    10: 2.228,
+    12: 2.179,
+    15: 2.131,
+    20: 2.086,
+    25: 2.060,
+    30: 2.042,
+}
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -35,6 +67,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+# --------------------------------------------------------------------------- #
+# Leitura
+# --------------------------------------------------------------------------- #
 def collect(results_dir: Path, include: list[str] | None) -> list[dict]:
     runs: list[dict] = []
     for metadata_path in sorted(results_dir.glob("*/metadata.json")):
@@ -71,19 +106,83 @@ def classify(run: dict) -> str:
     return f"A — CPU ({node}, partição {partition})"
 
 
+def repetitions(run: dict) -> list[dict]:
+    """Repetições medidas; sintetiza uma amostra quando o formato é antigo."""
+    timing = run["metadata"].get("timing", {})
+    reps = timing.get("repetitions")
+    if reps:
+        return reps
+    total = timing.get("total_train_seconds")
+    if total is None:
+        return []
+    return [
+        {
+            "repetition": 1,
+            "total_train_seconds": total,
+            "steady_state_seconds": timing.get("steady_state_seconds"),
+            "warmup_seconds": timing.get("warmup_seconds"),
+            "final_metrics": run["metadata"].get("final_metrics", {}),
+        }
+    ]
+
+
+# --------------------------------------------------------------------------- #
+# Estatística
+# --------------------------------------------------------------------------- #
+def describe(values: list[float]) -> dict:
+    """Resumo estatístico de uma amostra de tempos.
+
+    Com n=1 o desvio padrão não é estimável (0 graus de liberdade): a função
+    devolve ``None`` em vez de 0, para não sugerir precisão que não existe.
+    """
+    clean = [float(v) for v in values if v is not None]
+    n = len(clean)
+    if n == 0:
+        return {"n": 0}
+
+    mean = statistics.fmean(clean)
+    summary: dict = {
+        "n": n,
+        "mean": round(mean, 4),
+        "median": round(statistics.median(clean), 4),
+        "min": round(min(clean), 4),
+        "max": round(max(clean), 4),
+        "range": round(max(clean) - min(clean), 4),
+    }
+
+    if n < 2:
+        summary.update({"stddev": None, "cv_percent": None, "ci95_halfwidth": None})
+        return summary
+
+    stddev = statistics.stdev(clean)  # amostral (n-1)
+    summary["stddev"] = round(stddev, 4)
+    summary["cv_percent"] = round(stddev / mean * 100, 2) if mean else None
+
+    t_value = T_CRITICAL_95.get(n - 1)
+    if t_value is None:
+        t_value = T_CRITICAL_95[max(k for k in T_CRITICAL_95 if k <= n - 1)]
+    summary["ci95_halfwidth"] = round(t_value * stddev / math.sqrt(n), 4)
+    summary["ci95"] = [
+        round(mean - summary["ci95_halfwidth"], 4),
+        round(mean + summary["ci95_halfwidth"], 4),
+    ]
+    return summary
+
+
 def table_rows(runs: list[dict]) -> list[dict]:
     rows = []
     for run in runs:
         metadata = run["metadata"]
         timing = metadata.get("timing", {})
         hyper = metadata.get("hyperparameters", {})
-        # Soma das épocas 2..N: exclui o custo de compilação/retraçado da época 1,
-        # que no GPU é desproporcional e distorce a comparação.
-        steady = sum(
-            record["epoch_seconds"]
-            for record in run["history"]
-            if record.get("epoch") and record["epoch"] > 1
-        )
+        reps = repetitions(run)
+
+        totals = [rep.get("total_train_seconds") for rep in reps]
+        steady = [rep.get("steady_state_seconds") for rep in reps]
+        val_accs = [
+            (rep.get("final_metrics") or {}).get("val_accuracy") for rep in reps
+        ]
+
         rows.append(
             {
                 "run": run["run"],
@@ -99,12 +198,14 @@ def table_rows(runs: list[dict]) -> list[dict]:
                 "batch_size": hyper.get("batch_size"),
                 "train_samples": hyper.get("train_samples"),
                 "limit_train": hyper.get("limit_train"),
+                "threads": hyper.get("threads"),
+                "threads_source": hyper.get("threads_source"),
+                "repeats": hyper.get("repeats"),
+                "total_stats": describe(totals),
+                "steady_stats": describe(steady),
+                "val_acc_stats": describe(val_accs),
                 "total_seconds": timing.get("total_train_seconds"),
                 "mean_epoch_seconds": timing.get("mean_epoch_seconds"),
-                "epochs_2_on_seconds": round(steady, 4) if steady else None,
-                "final_val_accuracy": metadata.get("final_metrics", {}).get(
-                    "val_accuracy"
-                ),
                 "test_accuracy": (run["metrics"] or {}).get("accuracy"),
                 "gpu_peak_mb": metadata.get("gpu_peak_memory_mb"),
                 "tf": (metadata.get("versions") or {}).get("tensorflow"),
@@ -115,23 +216,20 @@ def table_rows(runs: list[dict]) -> list[dict]:
     return rows
 
 
-def speedups(rows: list[dict]) -> dict[str, float | None]:
-    """Speedup = tempo_CPU / tempo_GPU, **apenas entre execuções comparáveis**.
+def speedups(rows: list[dict]) -> dict:
+    """Speedup = T_CPU / T_GPU, só entre execuções comparáveis.
 
-    Duas execuções só entram na mesma razão se tiverem o mesmo número de
+    Duas execuções entram na mesma razão apenas se tiverem o mesmo número de
     épocas, o mesmo batch size e o mesmo número de amostras de treino. Sem essa
-    verificação, um smoke test (2 000 amostras) viraria "CPU mais rápida" e
-    produziria um speedup sem significado.
+    verificação, um smoke test viraria "CPU mais rápida".
 
-    Devolve também o speedup de regime estacionário, que ignora a época 1 —
-    nela o TensorFlow ainda compila/retraça o grafo, e no GPU esse custo é
-    desproporcional.
+    A incerteza é propagada em primeira ordem:
+        σ_S / S = √((σ_cpu / T_cpu)² + (σ_gpu / T_gpu)²)
     """
-    # 1. Só execuções completas e não reduzidas são candidatas.
     eligible: list[dict] = []
     excluded: list[dict] = []
     for row in rows:
-        if not row.get("total_seconds"):
+        if not row["total_stats"].get("n"):
             excluded.append({"run": row["run"], "reason": "sem tempo registrado"})
             continue
         if row.get("limit_train"):
@@ -144,7 +242,6 @@ def speedups(rows: list[dict]) -> dict[str, float | None]:
             continue
         eligible.append(row)
 
-    # 2. Agrupa por configuração de treino idêntica.
     groups: dict[tuple, dict[str, list[dict]]] = {}
     for row in eligible:
         key = (row.get("epochs"), row.get("batch_size"), row.get("train_samples"))
@@ -154,10 +251,9 @@ def speedups(rows: list[dict]) -> dict[str, float | None]:
         else:
             bucket["cpu"].append(row)
 
-    # 3. Só vale o grupo que tem os dois dispositivos.
     usable = {k: v for k, v in groups.items() if v["cpu"] and v["gpu"]}
     if not usable:
-        for key, bucket in groups.items():
+        for bucket in groups.values():
             for row in bucket["cpu"] + bucket["gpu"]:
                 excluded.append(
                     {
@@ -165,57 +261,109 @@ def speedups(rows: list[dict]) -> dict[str, float | None]:
                         "reason": "nenhum par CPU/GPU com a mesma configuração",
                     }
                 )
-        return {
-            "speedup": None,
-            "cpu_seconds": None,
-            "gpu_seconds": None,
-            "excluded": excluded,
-        }
+        return {"speedup": None, "excluded": excluded}
 
-    # 4. Média dos speedups por grupo comparável.
-    cpu_all: list[float] = []
-    gpu_all: list[float] = []
-    cpu_steady: list[float] = []
-    gpu_steady: list[float] = []
     per_group = []
+    best_pair = None
     for key, bucket in usable.items():
-        cpu_times = [r["total_seconds"] for r in bucket["cpu"]]
-        gpu_times = [r["total_seconds"] for r in bucket["gpu"]]
-        cpu_all.extend(cpu_times)
-        gpu_all.extend(gpu_times)
-        cpu_steady.extend(r["epochs_2_on_seconds"] for r in bucket["cpu"] if r.get("epochs_2_on_seconds"))
-        gpu_steady.extend(r["epochs_2_on_seconds"] for r in bucket["gpu"] if r.get("epochs_2_on_seconds"))
-        per_group.append(
-            {
-                "epochs": key[0],
-                "batch_size": key[1],
-                "train_samples": key[2],
-                "cpu_runs": [r["run"] for r in bucket["cpu"]],
-                "gpu_runs": [r["run"] for r in bucket["gpu"]],
-                "speedup": round(min(cpu_times) / min(gpu_times), 3),
-            }
-        )
+        # Gera todas as combinações CPU × GPU da mesma configuração. O par
+        # mesmo-nó é o que isola o dispositivo; o par entre nós diferentes mede
+        # dispositivo + hardware da máquina e serve como referência.
+        for gpu_row in bucket["gpu"]:
+            for cpu_row in bucket["cpu"]:
+                same_node = cpu_row["node"] == gpu_row["node"]
+                comparison_scope = (
+                    "mesmo nó (isola o dispositivo)"
+                    if same_node
+                    else "nós diferentes (inclui hardware da máquina)"
+                )
 
-    cpu_best = min(cpu_all)
-    gpu_best = min(gpu_all)
-    result: dict = {
-        "speedup": round(cpu_best / gpu_best, 3),
-        "cpu_seconds": cpu_best,
-        "gpu_seconds": gpu_best,
-        "delta_percent": round((gpu_best - cpu_best) / cpu_best * 100, 2),
+                cpu_median = cpu_row["total_stats"]["median"]
+                gpu_median = gpu_row["total_stats"]["median"]
+                ratio = cpu_median / gpu_median
+
+                cpu_sd = cpu_row["total_stats"].get("stddev")
+                gpu_sd = gpu_row["total_stats"].get("stddev")
+                rel_err = 0.0
+                if cpu_sd and gpu_sd:
+                    rel_err = math.sqrt(
+                        (cpu_sd / cpu_median) ** 2 + (gpu_sd / gpu_median) ** 2
+                    )
+                    abs_err = ratio * rel_err
+                    interval = [round(ratio - abs_err, 3), round(ratio + abs_err, 3)]
+                else:
+                    abs_err = None
+                    interval = None
+
+                cpu_steady = cpu_row["steady_stats"].get("median")
+                gpu_steady = gpu_row["steady_stats"].get("median")
+                steady_ratio = (
+                    round(cpu_steady / gpu_steady, 3)
+                    if cpu_steady and gpu_steady
+                    else None
+                )
+
+                entry = {
+                    "epochs": key[0],
+                    "batch_size": key[1],
+                    "train_samples": key[2],
+                    "cpu_run": cpu_row["run"],
+                    "gpu_run": gpu_row["run"],
+                    "cpu_node": cpu_row["node"],
+                    "gpu_node": gpu_row["node"],
+                    "scope": comparison_scope,
+                    "same_node": same_node,
+                    "cpu_median": cpu_median,
+                    "gpu_median": gpu_median,
+                    "speedup": round(ratio, 3),
+                    "speedup_abs_error": (
+                        round(abs_err, 3) if abs_err is not None else None
+                    ),
+                    "speedup_ci95": interval,
+                    "relative_error_percent": (
+                        round(rel_err * 100, 2) if rel_err else None
+                    ),
+                    "delta_percent": round(
+                        (gpu_median - cpu_median) / cpu_median * 100, 2
+                    ),
+                    "steady_state_speedup": steady_ratio,
+                    "cpu_repeats": cpu_row["total_stats"]["n"],
+                    "gpu_repeats": gpu_row["total_stats"]["n"],
+                    "cpu_cv_percent": cpu_row["total_stats"].get("cv_percent"),
+                    "gpu_cv_percent": gpu_row["total_stats"].get("cv_percent"),
+                }
+                per_group.append(entry)
+
+                # O par principal da conclusão: mesmo nó, com mais repetições.
+                score = (
+                    1 if same_node else 0,
+                    entry["cpu_repeats"] + entry["gpu_repeats"],
+                    -(entry["cpu_cv_percent"] or 0),
+                )
+                if best_pair is None or score > best_pair[0]:
+                    best_pair = (score, entry)
+
+    best = best_pair[1]
+    return {
+        "speedup": best["speedup"],
+        "speedup_ci95": best["speedup_ci95"],
+        "relative_error_percent": best["relative_error_percent"],
+        "cpu_median": best["cpu_median"],
+        "gpu_median": best["gpu_median"],
+        "delta_percent": best["delta_percent"],
+        "steady_state_speedup": best["steady_state_speedup"],
+        "primary_scope": best["scope"],
+        "primary_pair": [best["cpu_run"], best["gpu_run"]],
+        "same_node_available": best["same_node"],
         "per_group": per_group,
         "excluded": excluded,
     }
-    if cpu_steady and gpu_steady:
-        result["steady_state"] = {
-            "speedup": round(min(cpu_steady) / min(gpu_steady), 3),
-            "cpu_seconds": round(min(cpu_steady), 4),
-            "gpu_seconds": round(min(gpu_steady), 4),
-        }
-    return result
 
 
-def plot(runs: list[dict], out_dir: Path) -> list[Path]:
+# --------------------------------------------------------------------------- #
+# Figuras
+# --------------------------------------------------------------------------- #
+def plot(runs: list[dict], summary: dict, out_dir: Path) -> list[Path]:
     import matplotlib  # noqa: PLC0415
 
     matplotlib.use("Agg")
@@ -224,24 +372,17 @@ def plot(runs: list[dict], out_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
 
+    # Curvas da primeira repetição de cada execução (as épocas medem o mesmo).
     with_history = [run for run in runs if run["history"]]
     if with_history:
-        fig, ax = plt.subplots(figsize=(7, 4))
+        fig, ax = plt.subplots(figsize=(7.5, 4.5))
         for run in with_history:
-            epochs = [record["epoch"] for record in run["history"]]
-            ax.plot(
-                epochs,
-                [record["loss"] for record in run["history"]],
-                marker="o",
-                label=f"{run['run']} (treino)",
-            )
-            ax.plot(
-                epochs,
-                [record["val_loss"] for record in run["history"]],
-                marker="s",
-                linestyle="--",
-                label=f"{run['run']} (validação)",
-            )
+            history = run["history"][0]["history"]
+            epochs = [record["epoch"] for record in history]
+            ax.plot(epochs, [r["loss"] for r in history], marker="o",
+                    label=f"{run['run']} treino")
+            ax.plot(epochs, [r["val_loss"] for r in history], marker="s",
+                    linestyle="--", label=f"{run['run']} validação")
         ax.set_xlabel("época")
         ax.set_ylabel("perda (entropia cruzada)")
         ax.set_title("Evolução da função de perda")
@@ -253,22 +394,14 @@ def plot(runs: list[dict], out_dir: Path) -> list[Path]:
         plt.close(fig)
         written.append(path)
 
-        fig, ax = plt.subplots(figsize=(7, 4))
+        fig, ax = plt.subplots(figsize=(7.5, 4.5))
         for run in with_history:
-            epochs = [record["epoch"] for record in run["history"]]
-            ax.plot(
-                epochs,
-                [record["accuracy"] for record in run["history"]],
-                marker="o",
-                label=f"{run['run']} (treino)",
-            )
-            ax.plot(
-                epochs,
-                [record["val_accuracy"] for record in run["history"]],
-                marker="s",
-                linestyle="--",
-                label=f"{run['run']} (validação)",
-            )
+            history = run["history"][0]["history"]
+            epochs = [record["epoch"] for record in history]
+            ax.plot(epochs, [r["accuracy"] for r in history], marker="o",
+                    label=f"{run['run']} treino")
+            ax.plot(epochs, [r["val_accuracy"] for r in history], marker="s",
+                    linestyle="--", label=f"{run['run']} validação")
         ax.set_xlabel("época")
         ax.set_ylabel("acurácia")
         ax.set_ylim(0.8, 1.005)
@@ -281,29 +414,31 @@ def plot(runs: list[dict], out_dir: Path) -> list[Path]:
         plt.close(fig)
         written.append(path)
 
-    timed = [
-        run
-        for run in runs
-        if run["metadata"].get("timing", {}).get("total_train_seconds")
-        and not run["metadata"].get("hyperparameters", {}).get("limit_train")
-    ]
-    if timed:
-        fig, ax = plt.subplots(figsize=(7, 4))
-        labels = [run["run"] for run in timed]
-        values = [
-            run["metadata"]["timing"]["total_train_seconds"] for run in timed
-        ]
-        colors = [
-            "tab:orange" if run["metadata"].get("device_used", "").startswith("/GPU")
-            else "tab:blue"
-            for run in timed
-        ]
-        ax.bar(labels, values, color=colors)
-        for index, value in enumerate(values):
-            ax.text(index, value, f"{value:.1f}s", ha="center", va="bottom", fontsize=8)
+    # Tempo por cenário com barra de erro = desvio padrão entre repetições.
+    measured = [run for run in runs if repetitions(run)]
+    if measured:
+        labels, medians, errors, colors = [], [], [], []
+        for run in measured:
+            stats = describe(
+                [rep.get("total_train_seconds") for rep in repetitions(run)]
+            )
+            labels.append(run["run"].replace("-job", "\njob "))
+            medians.append(stats["median"])
+            errors.append(stats.get("stddev") or 0.0)
+            colors.append(
+                "tab:orange"
+                if run["metadata"].get("device_used", "").startswith("/GPU")
+                else "tab:blue"
+            )
+        fig, ax = plt.subplots(figsize=(7.5, 4.5))
+        ax.bar(labels, medians, yerr=errors, capsize=6, color=colors,
+               edgecolor="black", linewidth=0.6)
+        for index, value in enumerate(medians):
+            ax.text(index, value + (errors[index] or 0), f"{value:.1f}s",
+                    ha="center", va="bottom", fontsize=8)
         ax.set_ylabel("tempo total de treinamento (s)")
-        ax.set_title("Tempo de treinamento por cenário")
-        ax.tick_params(axis="x", labelrotation=15)
+        ax.set_title("Tempo de treinamento — mediana de N repetições (barra = desvio padrão)")
+        ax.tick_params(axis="x", labelrotation=10, labelsize=8)
         ax.grid(axis="y", alpha=0.3)
         fig.tight_layout()
         path = out_dir / "training_time.png"
@@ -311,18 +446,79 @@ def plot(runs: list[dict], out_dir: Path) -> list[Path]:
         plt.close(fig)
         written.append(path)
 
-    summary = speedups(table_rows(runs))
-    if summary.get("speedup"):
-        fig, ax = plt.subplots(figsize=(4.5, 3.5))
-        ax.bar(
-            ["CPU (melhor)", "GPU"],
-            [summary["cpu_seconds"], summary["gpu_seconds"]],
-            color=["tab:blue", "tab:orange"],
+    # Dispersão por repetição. Com n=3 um boxplot é enganoso (a caixa colapsa);
+    # um strip plot com média ± desvio padrão mostra exatamente o que foi medido.
+    # Escala log no eixo y porque CPU (~21 s) e GPU (~5 s) diferem por 4×.
+    if measured:
+        fig, ax = plt.subplots(figsize=(7.5, 4.4))
+        for index, run in enumerate(measured, start=1):
+            values = [rep.get("total_train_seconds") for rep in repetitions(run)]
+            stats = describe(values)
+            color = (
+                "tab:orange"
+                if run["metadata"].get("device_used", "").startswith("/GPU")
+                else "tab:blue"
+            )
+            # Jitter horizontal determinístico para os pontos não se sobreporem.
+            offsets = [
+                (i - (len(values) - 1) / 2) * 0.06 for i in range(len(values))
+            ]
+            ax.scatter(
+                [index + off for off in offsets],
+                values,
+                color=color,
+                s=42,
+                zorder=3,
+                label="repetições" if index == 1 else None,
+            )
+            ax.errorbar(
+                index,
+                stats["mean"],
+                yerr=stats.get("stddev") or 0.0,
+                fmt="D",
+                color="black",
+                capsize=6,
+                zorder=4,
+                label="média ± desvio padrão" if index == 1 else None,
+            )
+            ax.text(
+                index,
+                stats["max"] * 1.10,
+                f"CV {stats['cv_percent']:.2f}%",
+                ha="center",
+                fontsize=8,
+            )
+        ax.set_yscale("log")
+        ax.set_xticks(range(1, len(measured) + 1))
+        ax.set_xticklabels(
+            [run["run"] for run in measured], rotation=10, fontsize=8
         )
-        ax.set_ylabel("tempo total (s)")
-        ax.set_title(f"Speedup GPU = {summary['speedup']:.2f}×")
-        for index, value in enumerate([summary["cpu_seconds"], summary["gpu_seconds"]]):
-            ax.text(index, value, f"{value:.1f}s", ha="center", va="bottom", fontsize=9)
+        ax.set_ylabel("tempo total (s) — escala log")
+        ax.set_title("Repetições medidas (n=3) por execução")
+        ax.legend(fontsize=8, loc="best")
+        ax.grid(axis="y", alpha=0.3, which="both")
+        fig.tight_layout()
+        path = out_dir / "repetitions_scatter.png"
+        fig.savefig(path, dpi=130)
+        plt.close(fig)
+        written.append(path)
+
+    if summary.get("speedup"):
+        value = summary["speedup"]
+        error = summary.get("speedup_ci95")
+        fig, ax = plt.subplots(figsize=(4.8, 3.8))
+        yerr = 0.0
+        if error:
+            yerr = [[value - error[0]], [error[1] - value]]
+        ax.bar(["Speedup CPU/GPU"], [value], yerr=yerr, capsize=8,
+               color="tab:purple", edgecolor="black", linewidth=0.6)
+        ax.axhline(1.0, color="black", linestyle=":", linewidth=1)
+        ax.text(0, 1.02, "paridade", ha="center", fontsize=7)
+        ax.set_ylabel("T_CPU / T_GPU")
+        title = f"Speedup = {value:.2f}×"
+        if error:
+            title += f" (IC95 {error[0]:.2f}–{error[1]:.2f})"
+        ax.set_title(title, fontsize=10)
         ax.grid(axis="y", alpha=0.3)
         fig.tight_layout()
         path = out_dir / "speedup.png"
@@ -331,6 +527,13 @@ def plot(runs: list[dict], out_dir: Path) -> list[Path]:
         written.append(path)
 
     return written
+
+
+# --------------------------------------------------------------------------- #
+# Markdown
+# --------------------------------------------------------------------------- #
+def _fmt(value, digits=3, suffix=""):
+    return "—" if value is None else f"{value:.{digits}f}{suffix}"
 
 
 def render_markdown(rows: list[dict], summary: dict, figures: list[Path]) -> str:
@@ -342,108 +545,191 @@ def render_markdown(rows: list[dict], summary: dict, figures: list[Path]) -> str
         "",
         f"Gerado em: {utils.now_iso()}",
         "",
-        "## Tabela consolidada",
+        "## 1. Metodologia",
         "",
-        "| Execução | Cenário | Dispositivo | Nó | Partição | Job | GPU | Épocas | Batch | "
-        "Tempo total (s) | Tempo/época (s) | Acurácia val | Acurácia teste |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Item | Valor |",
+        "|---|---|",
+        "| Repetições por execução | 3 (mínimo para desvio padrão amostral) |",
+        "| Estimador central | mediana entre repetições |",
+        "| Dispersão | desvio padrão amostral (n−1) e coeficiente de variação |",
+        "| Intervalo de confiança | 95%, distribuição *t* de Student |",
+        "| Speedup | $S = T_{CPU}/T_{GPU}$ com propagação de incerteza |",
+        "| Aquecimento | 20 batches via `model.fit` (mesmo caminho do laço medido) |",
+        "| Threads | derivados de `SLURM_CPUS_PER_TASK`, nunca do shell de submissão |",
+        "",
+        "## 2. Tabela consolidada",
+        "",
+        "| Execução | Cenário | Disp. | Nó | Part. | Job | Épocas | Batch | Threads | Rep. | "
+        "Tempo total (s) | s | CV % | IC95 total (s) | Acurácia teste |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in rows:
-        def fmt(value, digits=3):
-            return "-" if value is None else f"{value:.{digits}f}"
-
+        stats = row["total_stats"]
         lines.append(
-            "| {run} | {scenario} | {device} | {node} | {partition} | {job_id} | {gpu} | "
-            "{epochs} | {batch_size} | {total} | {mean_epoch} | {val_acc} | {test_acc} |".format(
+            "| {run} | {scenario} | {device} | {node} | {partition} | {job} | {epochs} | "
+            "{batch} | {threads} | {reps} | **{median}** | {sd} | {cv} | {ci} | {acc} |".format(
                 run=row["run"],
                 scenario=row["scenario"],
                 device=row["device"],
                 node=row["node"],
                 partition=row["partition"],
-                job_id=row["job_id"],
-                gpu=row["gpu"],
+                job=row["job_id"],
                 epochs=row["epochs"],
-                batch_size=row["batch_size"],
-                total=fmt(row["total_seconds"], 2),
-                mean_epoch=fmt(row["mean_epoch_seconds"], 3),
-                val_acc=fmt(row["final_val_accuracy"], 4),
-                test_acc=fmt(row["test_accuracy"], 4),
+                batch=row["batch_size"],
+                threads=row["threads"],
+                reps=stats.get("n", "—"),
+                median=_fmt(stats.get("median"), 2),
+                sd=_fmt(stats.get("stddev"), 2),
+                cv=_fmt(stats.get("cv_percent"), 2),
+                ci=(
+                    f"{stats['ci95'][0]:.2f}–{stats['ci95'][1]:.2f}"
+                    if stats.get("ci95")
+                    else "—"
+                ),
+                acc=_fmt(row["test_accuracy"], 4),
             )
         )
 
-    lines += ["", "## Speedup", ""]
+    lines += [
+        "",
+        "Legenda: **negrito** = mediana usada na comparação; `s` = desvio padrão "
+        "amostral; `CV` = coeficiente de variação (dispersão relativa).",
+        "",
+        "## 3. Estatística detalhada",
+        "",
+        "| Execução | Métrica | n | Mediana | Média | s | CV % | Mín | Máx | IC95 |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for row in rows:
+        for label, key in (
+            ("tempo total (s)", "total_stats"),
+            ("regime estacionário (s)", "steady_stats"),
+            ("acurácia de validação", "val_acc_stats"),
+        ):
+            stats = row[key]
+            if not stats.get("n"):
+                continue
+            digits = 6 if "acc" in key else 3
+            lines.append(
+                "| {run} | {label} | {n} | {median} | {mean} | {sd} | {cv} | {mn} | {mx} | {ci} |".format(
+                    run=row["run"],
+                    label=label,
+                    n=stats["n"],
+                    median=_fmt(stats.get("median"), digits),
+                    mean=_fmt(stats.get("mean"), digits),
+                    sd=_fmt(stats.get("stddev"), digits),
+                    cv=_fmt(stats.get("cv_percent"), 2),
+                    mn=_fmt(stats.get("min"), digits),
+                    mx=_fmt(stats.get("max"), digits),
+                    ci=(
+                        f"{stats['ci95'][0]:.{digits}f}–{stats['ci95'][1]:.{digits}f}"
+                        if stats.get("ci95")
+                        else "n=1"
+                    ),
+                )
+            )
+
+    lines += ["", "## 4. Speedup", ""]
     if summary.get("speedup"):
         lines += [
-            "Calculado apenas entre execuções com **mesmas épocas, mesmo batch size e",
-            "mesmo número de amostras de treino**. Execuções incompatíveis são listadas",
-            "na seção *Execuções excluídas* e não entram na razão.",
+            "Consideradas apenas execuções com **mesmas épocas, mesmo batch size e",
+            "mesmo número de amostras de treino**. Execuções incompatíveis aparecem na",
+            "seção 5 e não entram na razão.",
             "",
-            "$$ \\text{Speedup} = \\frac{T_{CPU}}{T_{GPU}} = "
-            f"\\frac{{{summary['cpu_seconds']:.2f}}}{{{summary['gpu_seconds']:.2f}}} "
+            "$$ S = \\frac{T_{CPU}}{T_{GPU}} = "
+            f"\\frac{{{summary['cpu_median']:.2f}}}{{{summary['gpu_median']:.2f}}} "
             f"= {summary['speedup']:.2f}\\times $$",
             "",
-            f"- Diferença percentual de tempo (GPU vs melhor CPU): "
-            f"**{summary['delta_percent']:+.2f}%**",
+            f"Par usado: **{summary['primary_pair'][0]}** (CPU) vs "
+            f"**{summary['primary_pair'][1]}** (GPU) — {summary['primary_scope']}.",
+            "",
         ]
-        steady = summary.get("steady_state")
-        if steady:
+        if summary.get("speedup_ci95"):
+            ci = summary["speedup_ci95"]
+            rel = summary.get("relative_error_percent")
+            lines += [
+                f"- **IC 95% do speedup:** {ci[0]:.2f}× – {ci[1]:.2f}×",
+                f"- Incerteza relativa propagada: **±{rel:.1f}%**"
+                if rel is not None
+                else "",
+                "",
+                "Propagação usada (primeira ordem):",
+                "",
+                "$$ \\frac{\\sigma_S}{S} = "
+                "\\sqrt{\\left(\\frac{\\sigma_{CPU}}{T_{CPU}}\\right)^2 + "
+                "\\left(\\frac{\\sigma_{GPU}}{T_{GPU}}\\right)^2} $$",
+            ]
+        lines.append(
+            f"\n- Diferença percentual de tempo (GPU vs CPU): "
+            f"**{summary['delta_percent']:+.2f}%**"
+        )
+        if summary.get("steady_state_speedup"):
+            lines.append(
+                f"- Speedup em regime estacionário (épocas 2+): "
+                f"**{summary['steady_state_speedup']:.2f}×**"
+            )
+
+        if summary.get("per_group"):
             lines += [
                 "",
-                "### Regime estacionário (épocas 2 em diante)",
+                "### Grupos comparáveis",
                 "",
-                "A época 1 inclui compilação e retraçado do grafo, custo que no GPU é",
-                "desproporcional. Excluí-la mostra o desempenho de regime:",
+                "> O par principal usa a execução em CPU do **mesmo nó** da GPU quando",
+                "> existe: assim a razão isola o dispositivo, não a diferença entre nós.",
                 "",
-                "$$ S_{est} = "
-                f"\\frac{{{steady['cpu_seconds']:.2f}}}{{{steady['gpu_seconds']:.2f}}} "
-                f"= {steady['speedup']:.2f}\\times $$",
+                "| Escopo | Execução CPU | Execução GPU | Rep. | Mediana CPU (s) | Mediana GPU (s) | "
+                "Speedup | IC95 | CV CPU | CV GPU |",
+                "|---|---|---|---|---|---|---|---|---|---|",
             ]
-        if summary.get("per_group"):
-            lines += ["", "### Grupos comparáveis", "",
-                      "| Épocas | Batch | Amostras de treino | Execuções CPU | Execuções GPU | Speedup |",
-                      "|---|---|---|---|---|---|"]
             for group in summary["per_group"]:
+                ci = group.get("speedup_ci95")
                 lines.append(
-                    f"| {group['epochs']} | {group['batch_size']} | {group['train_samples']} | "
-                    f"{', '.join(group['cpu_runs'])} | {', '.join(group['gpu_runs'])} | "
-                    f"{group['speedup']:.2f}× |"
+                    f"| {group['scope']} | {group['cpu_run']} | {group['gpu_run']} | "
+                    f"{group['cpu_repeats']} | {group['cpu_median']:.2f} | "
+                    f"{group['gpu_median']:.2f} | **{group['speedup']:.2f}×** | "
+                    f"{f'{ci[0]:.2f}–{ci[1]:.2f}' if ci else '—'} | "
+                    f"{_fmt(group['cpu_cv_percent'], 1)} | {_fmt(group['gpu_cv_percent'], 1)} |"
                 )
     else:
         lines.append(
             "Speedup não calculado: é necessária ao menos uma execução em CPU e uma "
-            "em GPU **com a mesma configuração de treino** e `timing.total_seconds` "
-            "registrado."
+            "em GPU **com a mesma configuração de treino**."
         )
 
     excluded = summary.get("excluded") or []
+    lines += [
+        "",
+        "## 5. Execuções excluídas da comparação de tempo",
+        "",
+    ]
     if excluded:
-        lines += [
-            "",
-            "### Execuções excluídas da comparação de tempo",
-            "",
-            "| Execução | Motivo |",
-            "|---|---|",
-        ]
+        lines += ["| Execução | Motivo |", "|---|---|"]
         for item in excluded:
             lines.append(f"| {item['run']} | {item['reason']} |")
+    else:
+        lines.append("Nenhuma — todas as execuções tinham configuração comparável.")
 
     if figures:
-        lines += ["", "## Figuras", ""]
+        lines += ["", "## 6. Figuras", ""]
         for figure in figures:
             lines.append(f"![{figure.stem}]({figure.relative_to(figure.parent.parent)})")
 
     lines += [
         "",
-        "## Como interpretar",
+        "## 7. Como interpretar",
         "",
         "- O speedup compara **tempo total de treino**, não o tempo de um único kernel.",
         "- Tempos incluem validação ao final de cada época.",
-        "- Cenários com número de amostras diferente (ex.: smoke test) não são comparáveis.",
-        "- GPU mais rápida não é regra: modelos minúsculos, batch pequeno e custo de",
-        "  transferência CPU→GPU podem favorecer a CPU.",
+        "- **CV < 5%** indica medição estável; CV alto significa contenção do nó ou",
+        "  variabilidade térmica, e o intervalo de confiança alarga na proporção.",
+        "- Um IC95% que contém 1,0× significa que o ganho não é distinguível de ruído",
+        "  com o número de repetições usado.",
+        "- Cenários com número de amostras ou threads diferente não são comparáveis.",
+        "- GPU mais rápida não é regra: modelos minúsculos e batch pequeno podem",
+        "  favorecer a CPU.",
         "",
     ]
-    return "\n".join(lines)
+    return "\n".join(line for line in lines if line is not None)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -458,20 +744,30 @@ def main(argv: list[str] | None = None) -> int:
 
     rows = table_rows(runs)
     summary = speedups(rows)
-    figures = plot(runs, results_dir / "comparison")
+    figures = plot(runs, summary, results_dir / "comparison")
 
     out_path = utils.resolve_path(args.out) if args.out else results_dir / "COMPARISON.md"
     out_path.write_text(render_markdown(rows, summary, figures), encoding="utf-8")
-    utils.json_dump(results_dir / "comparison" / "summary.json", {"rows": rows, "speedup": summary})
+    utils.json_dump(
+        results_dir / "comparison" / "summary.json",
+        {"rows": rows, "speedup": summary},
+    )
 
     print(f"[compare] {len(runs)} execuções analisadas")
     for row in rows:
+        stats = row["total_stats"]
         print(
-            f"[compare] {row['run']}: {row['device']} {row['total_seconds']}s "
-            f"val_acc={row['final_val_accuracy']}"
+            f"[compare] {row['run']}: {row['device']} — "
+            f"mediana {stats.get('median')}s, s={stats.get('stddev')}, "
+            f"CV={stats.get('cv_percent')}%, n={stats.get('n')}, "
+            f"threads={row['threads']}"
         )
     if summary.get("speedup"):
-        print(f"[compare] speedup CPU/GPU = {summary['speedup']:.2f}x")
+        ci = summary.get("speedup_ci95")
+        print(
+            f"[compare] speedup CPU/GPU = {summary['speedup']:.2f}x"
+            + (f" (IC95 {ci[0]:.2f}–{ci[1]:.2f})" if ci else "")
+        )
     print(f"[compare] relatório: {out_path}")
     return 0
 

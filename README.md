@@ -232,9 +232,9 @@ Cluster Escola de Sagres. O produto é o ambiente declarado (`spack.yaml` +
 | Ambiente Spack (`python@3.11.7`, `py-numpy`, `py-pandas`, `py-matplotlib`, `py-scikit-learn`, `py-pyyaml`) | `CONCLUÍDO` — todas as specs já existiam na árvore; `install` não compilou nada |
 | TensorFlow 2.18.0 + Keras 3.6.0 + CUDA 12.5 empacotado | `CONCLUÍDO` — venv sobre a view |
 | Dataset MNIST preparado no nó de login | `CONCLUÍDO` — 50 000 / 10 000 / 10 000, SHA-256 verificado |
-| Treino, avaliação e inferência em CPU | `CONCLUÍDO` — smoke test + 17 testes |
-| Uso efetivo da GPU NVIDIA A2 | `PENDENTE` — jobs submetidos na fila |
-| Comparação CPU × GPU com dados completos | `PENDENTE` — depende do item acima |
+| Treino, avaliação e inferência em CPU | `CONCLUÍDO` — 31 testes + jobs reais |
+| Uso efetivo da GPU NVIDIA A2 | `CONCLUÍDO` — `PASS`, 92% de utilização |
+| Comparação CPU × GPU com estatística | `CONCLUÍDO` — **4,12× (IC95 4,08–4,17)** |
 
 ### Decisão de arquitetura (ADR-001)
 
@@ -292,8 +292,9 @@ do efeito do hardware do nó: comparar A × C mistura os dois.
 | `src/` | `utils`, `data`, `model`, `train`, `evaluate`, `predict` |
 | `scripts/` | `env-common`, `bootstrap-venv`, `prepare_data`, checks, `run_*`, `compare_results` |
 | `slurm/` | jobs CPU, GPU e validação de GPU |
-| `tests/` | pytest: dados, modelo, persistência e inferência |
+| `tests/` | pytest: dados, modelo, persistência, inferência e estatística |
 | `docs/` | arquitetura, ambiente, fundamentos, experimentos, resultados, troubleshooting |
+| `article/` | artigo científico em LaTeX (21 páginas), com diagramas TikZ e figuras medidas |
 | `CLUSTER-INVENTORY.md` | estado observado, com nível de confiança por item |
 | `PROJECT-STATUS.md` | Desired/Observed/Reconciliação, ADRs e riscos |
 | `INSTALLATION-LOG.md` | comandos, gates, erros e desvios |
@@ -301,6 +302,28 @@ do efeito do hardware do nó: comparar A × C mistura os dois.
 | `HANDOFF.md` | continuidade da sessão |
 
 Documentação completa em [`envs/tensorflow-hpc/README.md`](envs/tensorflow-hpc/README.md).
+
+### Artigo científico
+
+O ambiente e os experimentos estão descritos em artigo em LaTeX, de autoria de
+William da Silva Vianna, em [`envs/tensorflow-hpc/article/`](envs/tensorflow-hpc/article/):
+
+> Ambiente Spack reproduzível com TensorFlow para comparação controlada de
+desempenho entre CPU e GPU em cluster HPC
+
+O artigo tem 21 páginas, 11 referências e traz três diagramas vetoriais em TikZ
+(arquitetura em camadas, fluxo de uma repetição medida e operação em Slurm) e seis
+figuras geradas a partir dos dados reais de execução. A Seção 3.3 apresenta, de
+forma breve, a *skill* `spack-hpc-environment` que conduziu a implementação.
+
+```bash
+cd envs/tensorflow-hpc/article
+latexmk -pdf -pdflatex=lualatex -interaction=nonstopmode -outdir=build main.tex
+```
+
+O `article/check_numbers.py` confere automaticamente que cada número publicado
+confere com os artefatos medidos (`results/comparison/summary.json` e
+`results/*/metrics.json`), evitando divergência entre texto e dados.
 
 ## Convenções
 

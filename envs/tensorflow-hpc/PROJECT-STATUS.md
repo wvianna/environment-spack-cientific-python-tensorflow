@@ -120,15 +120,15 @@ Spack (base científica, spack.lock)
 | ID | Requisito | Status |
 |---|---|---|
 | R-001 | Ambiente Spack isolado reproduzível | `CONCLUÍDO` |
-| R-002 | TensorFlow funcional | `CONCLUÍDO` (CPU) |
-| R-003 | Suporte GPU | `PLANEJADO` — validação na fila |
+| R-002 | TensorFlow funcional | `CONCLUÍDO` |
+| R-003 | Suporte GPU | `CONCLUÍDO` — `PASS`, 92% de utilização |
 | R-004 | Estudo de caso MNIST (dados/modelo/treino) | `CONCLUÍDO` |
 | R-005 | Avaliação independente | `CONCLUÍDO` (smoke) |
 | R-006 | Inferência | `CONCLUÍDO` (smoke) |
-| R-007 | Três cenários CPU × GPU | `PLANEJADO` — jobs 27254–27257 na fila |
-| R-008 | Jobs Slurm | `EXECUTADO_NÃO_VALIDADO` — `--test-only` OK, execução real pendente |
-| R-009 | Documentação + Mermaid | `CONCLUÍDO` |
-| R-010 | Relatório comparativo | `PENDENTE` — depende de R-007 |
+| R-007 | Três cenários CPU × GPU | `CONCLUÍDO` | 27272/27273/27274, 3 repetições |
+| R-008 | Jobs Slurm funcionais | `CONCLUÍDO` | `ExitCode 0:0` nos três |
+| R-009 | Documentação + Mermaid | `CONCLUÍDO` | `docs/` |
+| R-010 | Relatório comparativo | `CONCLUÍDO` | 4,12× (IC95 4,08–4,17) |
 
 ## 9. Aprovações
 

@@ -76,11 +76,16 @@ def resolve_tf_device(tf: Any, requested: str) -> str:
     return "/GPU:0" if gpus else "/CPU:0"
 
 
-def setup_tensorflow_runtime(tf: Any, gpus_expected: bool) -> None:
-    """Configura crescimento de memória e logs do runtime.
+def setup_tensorflow_runtime(tf: Any, gpus_expected: bool, threads: int | None = None) -> None:
+    """Configura crescimento de memória, threads e logs do runtime.
 
     ``set_memory_growth`` evita que o TensorFlow reserve toda a VRAM da A2
     (16 GB), o que impediria duas execuções simultâneas no mesmo nó.
+
+    ``threads`` fixa o paralelismo de CPU **programaticamente**, não apenas por
+    variável de ambiente. Dentro de um job Slurm isso é obrigatório: o ambiente
+    exportado por ``sbatch`` pode trazer ``OMP_NUM_THREADS`` de outra máquina e
+    provocar oversubscription silenciosa.
     """
     for gpu in tf.config.list_physical_devices("GPU"):
         try:
@@ -89,9 +94,44 @@ def setup_tensorflow_runtime(tf: Any, gpus_expected: bool) -> None:
             # Já inicializado nesta sessão; não é motivo para abortar.
             pass
 
+    if threads and threads > 0:
+        try:
+            tf.config.threading.set_intra_op_parallelism_threads(threads)
+            # Inter-op pequeno evita disputa entre operações independentes;
+            # não domina o custo em CNNs sequenciais.
+            tf.config.threading.set_inter_op_parallelism_threads(min(2, threads))
+        except RuntimeError:
+            # Runtime já inicializado: as variáveis de ambiente continuam valendo.
+            pass
+
     if not gpus_expected:
         return
     tf.config.set_soft_device_placement(True)
+
+
+def resolve_threads(explicit: int | None, config: dict[str, Any] | None = None) -> tuple[int, str]:
+    """Decide o número de threads de CPU e informa de onde veio.
+
+    Precedência:
+        1. ``--threads`` (explícito, vence tudo);
+        2. ``SLURM_CPUS_PER_TASK`` — a alocação é a fonte de verdade em job;
+        3. ``threads`` do YAML de configuração;
+        4. ``nproc``.
+
+    O ponto crítico é o item 2 vir antes do ambiente herdado: um
+    ``OMP_NUM_THREADS=64`` exportado no nó de login não pode sobreviver dentro de
+    um job que recebeu 8 CPUs.
+    """
+    if explicit and explicit > 0:
+        return explicit, "--threads"
+    slurm = os.environ.get("SLURM_CPUS_PER_TASK")
+    if slurm and slurm.isdigit() and int(slurm) > 0:
+        return int(slurm), "SLURM_CPUS_PER_TASK"
+    if config and config.get("threads"):
+        return int(config["threads"]), "config"
+    if os.environ.get("OMP_NUM_THREADS", "").isdigit():
+        return int(os.environ["OMP_NUM_THREADS"]), "OMP_NUM_THREADS"
+    return os.cpu_count() or 1, "nproc"
 
 
 # --------------------------------------------------------------------------- #

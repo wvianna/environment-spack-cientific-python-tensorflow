@@ -1,0 +1,477 @@
+\section{Materiais e métodos}
+\label{sec:method}
+
+\subsection{Infraestrutura computacional}
+\label{sec:infra}
+
+O estudo foi conduzido no \emph{cluster} da Escola de Sagres. A
+Tabela~\ref{tab:infra} resume as características relevantes, todas obtidas por
+inspeção somente leitura do ambiente. Dois nós compõem a partição de CPU e um nó
+concentra as GPUs; esse arranjo é o que torna possível o desenho experimental da
+Seção~\ref{sec:protocolo}, no qual o mesmo nó físico executa o treinamento com e
+sem GPU.
+
+\begin{table}[H]
+\centering
+\caption{Infraestrutura observada. Todos os valores foram obtidos por comandos
+de leitura, sem alteração de configuração.}
+\label{tab:infra}
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Item} & \textbf{Valor observado} \\
+\midrule
+Sistema operacional     & Rocky Linux 8.9, \emph{kernel} 4.18 \\
+Processador             & 2 $\times$ AMD EPYC 7302, 16 núcleos, 64 \emph{threads} por nó \\
+Conjunto de instruções  & AVX2 (sem AVX-512) \\
+Memória por nó          & $\approx$ 251 GiB \\
+Nós de CPU              & 2 nós, partição \texttt{cpu} \\
+Nó de GPU               & 1 nó, partição \texttt{gpu}, 2 $\times$ NVIDIA A2 (16 GiB, CC 8.6) \\
+Gerenciador de filas    & Slurm 23.11.8 \\
+Gerenciador de pacotes  & Spack 0.23.1 (instalação institucional, somente leitura) \\
+Compilador disponível   & GCC 8.5.0 (único registrado) \\
+Armazenamento           & \texttt{/home} em NFS 4.2, 57 TB livres \\
+Acesso à Internet       & apenas no nó de gerenciamento \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A restrição de rede merece destaque, pois condiciona toda a arquitetura do
+ambiente: \emph{somente} o nó de gerenciamento possui rota externa. Os nós de
+CPU e o nó de GPU não a possuem. Consequentemente, qualquer download ---
+dependências Python, código-fonte de pacotes e o próprio conjunto de dados ---
+precisa ocorrer antes da submissão dos \emph{jobs}, no nó de login. O projeto
+implementa guardas que impedem a tentativa de download dentro de uma alocação
+Slurm, o que converte um erro silencioso (tempo esgotado por falta de rota) em
+falha explícita com instrução de correção.
+
+\subsection{Construção do ambiente reproduzível}
+\label{sec:ambiente}
+
+A construção seguiu uma ordem de preferência deliberada, para evitar
+instalações redundantes: reutilizar o que já existe na árvore do usuário,
+declarar como externo o que a instituição fornece, empregar \emph{build caches}
+confiáveis e, apenas por último, compilar. O inventário revelou que o Python
+3.11.7 e as bibliotecas científicas necessárias já estavam instalados na árvore
+pessoal do usuário; a instalação do ambiente, portanto, não compilou nenhum
+pacote novo --- apenas materializou uma \emph{view} coerente.
+
+O manifesto declara seis raízes com versões fixadas e fixa o alvo de arquitetura
+em \texttt{zen} (AVX2), decisão necessária porque o GCC 8.5.0 não aceita a
+variante \texttt{znver2} e porque as instalações preexistentes foram construídas
+para esse alvo. A Figura~\ref{fig:arquitetura} mostra a organização em camadas.
+A escolha central do projeto foi não compilar o pacote \texttt{py-tensorflow} do
+Spack, que exigiria Bazel 6.5 e reconstruiria o \emph{framework} completo no nó
+de login, e sim instalar a distribuição oficial binária do TensorFlow em um
+ambiente virtual empilhado sobre a \emph{view} do Spack. Essa decisão preserva a
+base científica versionada pelo Spack e delega ao TensorFlow suas bibliotecas
+CUDA empacotadas, sem depender da instalação CUDA institucional.
+
+\begin{figure}[H]
+\centering
+\fitwidth{
+\begin{tikzpicture}[node distance=4mm and 8mm]
+
+  % ---------------- Coluna esquerda: pilha de software ----------------
+  \node[camada, fill=corSpack, text width=58mm] (lock)
+    {\textbf{Spack 0.23.1}\\[1pt]
+     \texttt{spack.yaml} (intenção)\\
+     \texttt{spack.lock} (decisão: 6 raízes, 70+ especificações)};
+
+  \node[camada, fill=corSpack, text width=58mm, below=of lock] (view)
+    {\textbf{\emph{view} do ambiente}\\[1pt]
+     Python 3.11.7, NumPy 1.26.4,\\
+     Pandas, SciPy, scikit-learn, Matplotlib};
+
+  \node[camada, fill=corPy, text width=58mm, below=of view] (venv)
+    {\textbf{Ambiente virtual}\\[1pt]
+     herda a \emph{view} por arquivo \texttt{.pth}\\
+     e recebe o TensorFlow do pacote oficial};
+
+  \node[camada, fill=corPy, text width=58mm, below=of venv] (tf)
+    {\textbf{TensorFlow 2.18.0}\\[1pt]
+     Keras 3.6.0, CUDA 12.5 e cuDNN 9\\
+     como pacotes \texttt{nvidia-*-cu12}};
+
+  \node[camada, fill=corDados, text width=58mm, below=of tf] (dados)
+    {\textbf{Dados locais}\\[1pt]
+     \texttt{data/mnist.npz}, SHA-256 verificado\\
+     em \texttt{/home} (NFS)};
+
+  % ---------------- Coluna direita: execução ----------------
+  \node[camada, fill=corHW, text width=44mm, right=18mm of lock] (slurm)
+    {\textbf{Slurm}\\[1pt]
+     partições \texttt{cpu} e \texttt{gpu}\\
+     GRES \texttt{gpu:1}};
+
+  \node[caixa, fill=corHW, text width=44mm, below=6mm of slurm] (noA)
+    {\textbf{Nó de CPU}\\8 CPUs, \texttt{/CPU:0}};
+
+  \node[caixa, fill=corHW, text width=44mm, below=4mm of noA] (noB)
+    {\textbf{Nó de GPU --- CPU}\\8 CPUs, \texttt{/CPU:0}};
+
+  \node[caixa, fill=corGPU, text width=44mm, below=4mm of noB] (noC)
+    {\textbf{Nó de GPU --- GPU}\\NVIDIA A2, \texttt{/GPU:0}};
+
+  % ---------------- Setas ----------------
+  \draw[seta] (lock) -- (view);
+  \draw[seta] (view) -- (venv);
+  \draw[seta] (venv) -- (tf);
+  \draw[seta] (dados.east) -- ++(6mm,0) |- (noB.west)
+    node[rotulo, pos=0.25, above] {leitura via NFS};
+  \draw[setafina] (tf.east) -- ++(6mm,0) |- (noA.west);
+  \draw[setafina] (tf.east) -- ++(6mm,0) |- (noC.west);
+  \draw[seta] (slurm) -- (noA);
+
+  % Agrupamento visual das três execuções
+  \begin{scope}[on background layer]
+    \node[draw=black!40, dashed, rounded corners=3pt,
+          fit=(noA)(noC), inner sep=3mm,
+          label={[font=\scriptsize]above:três cenários medidos}] {};
+  \end{scope}
+
+\end{tikzpicture}}
+\caption{Arquitetura do ambiente. À esquerda, a pilha de software: a base
+científica vem do Spack, o TensorFlow vem do pacote binário oficial instalado em
+ambiente virtual sobre a \emph{view}. À direita, os três cenários de execução.
+Note que a seta de dados atravessa o sistema de arquivos compartilhado, não a
+rede externa: o conjunto é preparado uma única vez no nó de login.}
+\label{fig:arquitetura}
+\end{figure}
+
+\subsection{Automação do procedimento}
+\label{sec:skill}
+
+O procedimento descrito foi executado por um agente de programação guiado por uma
+especificação operacional --- uma \emph{skill} --- denominada
+\texttt{spack-hpc-environment}, versionada no mesmo repositório do ambiente. A
+\emph{skill} não instala nada por si: ela codifica a ordem das decisões e os
+pontos de parada que exigem aprovação humana. Sua contribuição prática para este
+trabalho foi tornar obrigatórios passos que, executados manualmente, costumam ser
+omitidos.
+Os elementos centrais da \emph{skill} são:
+
+\begin{itemize}
+  \item \textbf{modelo de três estados}, que exige explicitar o estado desejado,
+        o estado observado e o plano de reconciliação antes de qualquer
+        instalação;
+  \item \textbf{ordem de preferência da reconciliação}: reutilizar o que existe,
+        declarar externo o que a instituição fornece, usar \emph{build cache} e
+        compilar apenas o que falta;
+  \item \textbf{sete fases} (contexto, entrevista, inventário somente leitura,
+        descoberta de pacotes, plano, construção, validação, \emph{handoff}), com
+        artefatos obrigatórios em cada uma;
+  \item \textbf{cinco portões de aprovação} (planejamento, preparação,
+        instalação, validação operacional e mudança de escopo), de modo que
+        cada aprovação cobre apenas a etapa imediatamente seguinte;
+  \item \textbf{regras de integridade}, entre as quais não declarar resultado
+        sem evidência executada e não concretizar ou instalar em nó de cálculo.
+\end{itemize}
+
+Duas dessas regras tiveram efeito direto e mensurável neste trabalho. A primeira
+proíbe concretizar ou instalar em nó de cálculo, o que evitou que o
+concretizador do Spack tentasse acessar a rede em um nó sem rota externa. A
+segunda exige que a validação distinga detecção de uso efetivo, o que motivou o
+teste que mede alocação de memória e utilização da GPU durante treinamento real,
+em vez de apenas verificar que o dispositivo aparece na listagem do
+\emph{framework}.
+
+Os registros produzidos pela \emph{skill} --- inventário do \emph{cluster},
+estado do projeto com decisões arquiteturais, diário de instalação com os
+portões aprovados, relatório de validação e documento de continuidade ---
+constituem a fonte de todos os números e condições relatados neste artigo. A
+Tabela~\ref{tab:fases} relaciona as fases aos artefatos verificáveis.
+
+\begin{table}[H]
+\centering
+\caption{Fases da \emph{skill} e o artefato que cada uma deixou como evidência.}
+\label{tab:fases}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}p{30mm}p{48mm}p{40mm}@{}}
+\toprule
+\textbf{Fase} & \textbf{Propósito} & \textbf{Artefato} \\
+\midrule
+Inventário & estado observado, somente leitura & \texttt{CLUSTER-INVENTORY.md} \\
+Descoberta & versões e variantes confirmadas & registradas no diário \\
+Reconciliação & o que reutilizar, externar ou compilar & \texttt{PROJECT-STATUS.md} \\
+Construção & manifesto, \emph{lock} e \emph{view} & \texttt{spack.yaml}, \texttt{spack.lock} \\
+Validação & testes com evidência por tecnologia & \texttt{VALIDATION-REPORT.md} \\
+\emph{Handoff} & continuidade entre sessões & \texttt{HANDOFF.md} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Estudo de caso}
+\label{sec:estudo}
+
+O estudo de caso é a classificação de dígitos manuscritos do conjunto MNIST
+\cite{lecun1998mnist}, com 60 mil imagens de treino e 10 mil de teste, em escala
+de cinza, $28 \times 28$ pixels e dez classes. O conjunto original de treino foi
+embaralhado com semente fixa e dividido em 50 mil amostras para ajuste de pesos e
+10 mil para validação; o conjunto de teste oficial foi preservado intacto para a
+avaliação final. Os pixels foram convertidos para ponto flutuante e normalizados
+para o intervalo $[0,1]$.
+
+A rede é uma CNN pequena, descrita na Tabela~\ref{tab:modelo}, com 225\,034
+parâmetros treináveis. A arquitetura foi escolhida por dois critérios
+simultâneos: ser elementar o suficiente para uso didático e possuir volume de
+cálculo suficiente para que o efeito do dispositivo seja observável. Utilizou-se
+o otimizador Adam \cite{kingma2015adam}, entropia cruzada esparsa como função de
+perda e \emph{dropout} \cite{srivastava2014dropout} com taxa $0{,}3$ antes da
+camada de saída.
+
+\begin{table}[H]
+\centering
+\caption{Arquitetura da rede convolucional. A coluna de parâmetros indica
+apenas pesos treináveis.}
+\label{tab:modelo}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lllr@{}}
+\toprule
+\textbf{Camada} & \textbf{Saída} & \textbf{Operação} & \textbf{Parâmetros} \\
+\midrule
+\texttt{conv1}   & $26\times26\times32$ & convolução $3\times3$, ReLU & 320 \\
+\texttt{pool1}   & $13\times13\times32$ & \emph{max pooling} $2\times2$ & 0 \\
+\texttt{conv2}   & $11\times11\times64$ & convolução $3\times3$, ReLU & 18\,496 \\
+\texttt{pool2}   & $5\times5\times64$   & \emph{max pooling} $2\times2$ & 0 \\
+\texttt{flatten} & 1600                 & achatamento & 0 \\
+\texttt{densa}   & 128                  & densa, ReLU & 204\,928 \\
+\texttt{dropout} & 128                  & \emph{dropout} $0{,}3$ & 0 \\
+\texttt{saida}   & 10                   & densa, \emph{softmax} & 1\,290 \\
+\midrule
+\multicolumn{3}{r}{\textbf{Total treinável}} & \textbf{225\,034} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Os hiperparâmetros foram fixados em cinco épocas, tamanho de lote 128 e taxa de
+aprendizado $10^{-3}$, com semente 1234. Sendo 50 mil amostras e lote de 128,
+cada época compreende 391 passos de atualização.
+
+\subsection{Protocolo de medição}
+\label{sec:protocolo}
+
+Três cenários foram executados, todos com \emph{oito} CPUs por tarefa:
+
+\begin{description}
+  \item[Cenário A] treinamento em CPU, em nó da partição de CPU;
+  \item[Cenário B] treinamento em CPU, no \emph{mesmo nó físico} que hospeda a
+        GPU, com as GPUs deliberadamente ocultadas;
+  \item[Cenário C] treinamento em GPU, no nó da GPU.
+\end{description}
+
+A razão entre A e C mede a diferença total entre usar CPU e usar GPU, mas
+mistura dois efeitos: o dispositivo e o hardware da máquina. A razão entre B e C
+elimina o segundo, pois ambos ocorrem no mesmo nó, com o mesmo número de CPUs e
+o mesmo ambiente de software. Por esse motivo, \textbf{o par B--C é adotado como
+resultado principal}, e A--C é reportado como referência. O número de CPUs foi
+uniformizado em oito justamente para que essa decomposição fosse válida.
+
+O dispositivo é fixado antes da importação do TensorFlow, pela variável
+\texttt{CUDA\_VISIBLE\_DEVICES}. No cenário de CPU ela recebe cadeia vazia, o que
+suprime qualquer dispositivo CUDA do processo; no cenário de GPU, respeita a
+atribuição feita pelo Slurm.
+
+Cada cenário foi executado três vezes, do zero, com a mesma semente. Uma
+repetição obedece à sequência da Figura~\ref{fig:fluxo}. O aquecimento percorre
+o conjunto completo com a mesma chamada de treinamento e o mesmo conjunto de
+validação usados na medição, porém é cronometrado à parte e excluído dos totais.
+A medição propriamente dita consiste em uma única chamada de treinamento por
+cinco épocas, com um \emph{callback} registrando o instante de término de cada
+época.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[every node/.style={font=\scriptsize}]
+
+  % Coluna principal (x = 0)
+  \node[caixa, fill=corPy, text width=32mm] (build) at (0,0)
+    {construir modelo\\(semente fixa)};
+  \node[caixa, fill=corDados, text width=32mm] (warm) at (0,-1.15)
+    {aquecimento\\1 época completa};
+  \node[caixa, fill=white, text width=32mm] (discard) at (0,-2.30)
+    {descartar tempo\\e métricas};
+  \node[caixa, fill=corPy, text width=32mm] (fit) at (0,-3.45)
+    {medição\\5 épocas em 1 chamada};
+  \node[caixa, fill=white, text width=32mm] (cb) at (0,-4.60)
+    {\emph{callback} por época};
+  \node[caixa, fill=white, text width=32mm] (rep) at (0,-5.75)
+    {repetição $< 3$?};
+
+  % Coluna de agregação (x = 5.6)
+  \node[caixa, fill=corHW, text width=34mm] (agg) at (5.6,-5.75)
+    {agregar repetições\\mediana, $s$, CV, IC 95\%};
+  \node[caixa, fill=corHW, text width=34mm] (save) at (5.6,-6.90)
+    {salvar modelo e\\\texttt{metadata.json}};
+
+  % Encadeamento principal
+  \draw[seta] (build) -- (warm);
+  \draw[seta] (warm) -- (discard);
+  \draw[seta] (discard) -- (fit);
+  \draw[seta] (fit) -- (cb);
+  \draw[seta] (cb) -- (rep);
+
+  % Saída "não": segue para a agregação
+  \draw[seta] (rep.east) -- node[rotulo, above] {não} (agg.west);
+  \draw[seta] (agg) -- (save);
+
+  % Laço "sim": contorna pela esquerda, com rótulo afastado da linha
+  \draw[seta] (rep.west) -- ++(-1.1,0) |- (build.west);
+  \node[rotulo, anchor=east] at (-1.15,-2.9) {sim};
+
+\end{tikzpicture}
+\caption{Fluxo de uma repetição medida. O aquecimento usa a mesma chamada de
+treinamento e o mesmo conjunto de validação da fase medida, mas seu tempo é
+registrado separadamente e não entra em nenhum total. A medição ocorre em uma
+única chamada de cinco épocas, com cronometragem por \emph{callback}.}
+\label{fig:fluxo}
+\end{figure}
+
+\subsection{Controle de paralelismo}
+\label{sec:threads}
+
+O Slurm exporta, por padrão, o ambiente do \emph{shell} que submeteu o
+\emph{job}. Essa característica, combinada com a prática de carregar o ambiente
+no nó de login --- que possui 64 CPUs ---, fez com que os primeiros
+\emph{jobs}, alocados com 8 CPUs, executassem com 64 \emph{threads} de
+paralelismo intra-operacional. O efeito é sobrecarga de escalonamento: mais
+\emph{threads} que núcleos disponíveis, com disputa por contexto e degradação do
+tempo, em magnitude não uniforme entre os cenários.
+
+A correção foi implementada em três níveis independentes, para que a falha não
+pudesse reaparecer por um caminho alternativo:
+
+\begin{enumerate}
+  \item o \emph{script} de ambiente deriva o número de \emph{threads} da
+        variável de alocação do Slurm quando dentro de um \emph{job},
+        ignorando o valor herdado do \emph{shell};  \item o código Python aplica a mesma precedência e registra, no arquivo de
+        metadados, tanto o valor usado quanto sua origem;
+  \item o paralelismo é fixado programaticamente pela API do TensorFlow,
+        de modo que o valor efetivo não dependa de variáveis de ambiente.
+\end{enumerate}
+
+A consistência é verificável \emph{a posteriori}: o contexto de execução gravado
+por cada \emph{job} deve apresentar número de \emph{threads} igual ao de CPUs
+alocadas.
+
+\subsection{Aquecimento e eliminação de retraçado}
+\label{sec:warmup}
+
+A primeira versão do protocolo aquecia o modelo com passos individuais de
+treinamento, o que se mostrou insuficiente por duas razões. Primeiro, a chamada
+de treinamento por épocas compila uma função computacional distinta da usada em
+passos isolados, de modo que a compilação permanecia na primeira época medida.
+Segundo, invocar o treinamento com uma época por chamada, em laço, provoca
+recompilação a cada chamada, porque o \emph{framework} recompila quando o número
+de passos muda.
+
+A estrutura adotada resolve ambos: o aquecimento executa uma chamada completa
+com o mesmo conjunto de validação, e a medição usa uma única chamada de cinco
+épocas. A evidência da correção está na dispersão entre épocas, discutida na
+Seção~\ref{sec:epochs}.
+
+\subsection{Análise estatística}
+\label{sec:stats}
+
+Para cada cenário, dispõe-se de uma amostra de três tempos totais. O estimador
+central adotado é a mediana, por ser robusta a um pico de contenção do nó
+compartilhado. A dispersão é expressa pelo desvio padrão amostral,
+
+\begin{equation}
+s = \sqrt{\frac{1}{n-1}\sum_{i=1}^{n}\left(x_i - \bar{x}\right)^2},
+\label{eq:sd}
+\end{equation}
+
+\noindent e pelo coeficiente de variação $\mathrm{CV} = s/\bar{x}$, que permite
+comparar execuções de durações distintas. O intervalo de confiança de 95\% para a
+média usa a distribuição $t$ de Student \cite{montgomery2018applied}:
+
+\begin{equation}
+\mathrm{IC}_{95} = \bar{x} \pm t_{0{,}975;\,n-1}\,\frac{s}{\sqrt{n}}.
+\label{eq:ic}
+\end{equation}
+
+O \emph{speedup} é a razão entre as medianas de CPU e GPU:
+
+\begin{equation}
+S = \frac{T_{\mathrm{CPU}}}{T_{\mathrm{GPU}}}.
+\label{eq:speedup}
+\end{equation}
+
+Como $S$ é função de dois estimadores com incerteza, sua incerteza é propagada
+em primeira ordem:
+
+\begin{equation}
+\frac{\sigma_S}{S} = \sqrt{\left(\frac{\sigma_{\mathrm{CPU}}}{T_{\mathrm{CPU}}}\right)^{2}
++ \left(\frac{\sigma_{\mathrm{GPU}}}{T_{\mathrm{GPU}}}\right)^{2}}.
+\label{eq:propagacao}
+\end{equation}
+
+A Equação~\eqref{eq:propagacao} é aplicada apenas quando ambos os desvios padrão
+são estimáveis, o que exige ao menos duas repetições em cada lado. Duas
+execuções entram na mesma razão apenas se tiverem o mesmo número de épocas, o
+mesmo tamanho de lote e o mesmo número de amostras de treino; essa verificação é
+automática, de modo que um teste rápido de fumaça não pode ser incluído por
+engano no cálculo.
+
+Além do tempo total, reporta-se o \emph{regime estacionário}, definido como a
+soma das épocas 2 a 5. A época 1 é a única que contém custo residual de
+compilação, e separá-la evita que esse custo, desproporcional no acelerador,
+distorça a comparação.
+
+\subsection{Integração com o gerenciador de filas}
+\label{sec:slurm}
+
+Dois \emph{scripts} de submissão foram utilizados, um para a partição de CPU e
+outro para a partição de GPU. O segundo é reaproveitado para o cenário B por meio
+de uma variável que força o dispositivo de execução, mantendo a solicitação de
+GPU na alocação --- o que garante que o \emph{job} seja agendado no nó correto,
+ainda que o processo não utilize o acelerador. A Figura~\ref{fig:slurm} resume a
+sequência operacional.
+
+\begin{figure}[H]
+\centering
+\fitwidth{
+\begin{tikzpicture}[every node/.style={font=\scriptsize}]
+  % Linhas de vida em x = 0, 3.0, 8.4, 13.2
+  \node[caixa, fill=corPy, text width=22mm] (user)  at (0,0)    {nó de login};
+  \node[caixa, fill=corHW, text width=20mm] (sched) at (3.0,0)  {Slurm};
+  \node[caixa, fill=corHW, text width=26mm] (node)  at (8.4,0)  {nó alocado};
+  \node[caixa, fill=corDados, text width=24mm] (res) at (13.2,0) {resultados};
+
+  \foreach \x in {0,3.0,8.4,13.2} {
+    \draw[black!30, dashed] (\x,-0.6) -- (\x,-7.0);
+  }
+
+  % Transferência inicial e submissão
+  \draw[seta] (0,-1.0) -- node[rotulo, above] {ambiente e dados prontos} (3.0,-1.0);
+  \draw[seta] (3.0,-1.7) -- node[rotulo, above] {\texttt{sbatch}} (8.4,-1.7);
+
+  % Etapas no nó alocado, anotadas à esquerda da linha do nó
+  \node[caixa, fill=white, text width=32mm, anchor=east] (env) at (7.0,-2.5)
+    {carregar ambiente\\(\texttt{env-common.sh})};
+  \node[caixa, fill=white, text width=32mm, anchor=east] (chk) at (7.0,-3.5)
+    {validar dispositivo\\e uso efetivo da GPU};
+  \node[caixa, fill=white, text width=32mm, anchor=east] (tr)  at (7.0,-4.5)
+    {treinar 3 repetições\\de 5 épocas};
+  \node[caixa, fill=white, text width=32mm, anchor=east] (ev)  at (7.0,-5.5)
+    {avaliar e inferir};
+
+  \draw[setafina] (env) -- (8.4,-2.5);
+  \draw[setafina] (chk) -- (8.4,-3.5);
+  \draw[setafina] (tr)  -- (8.4,-4.5);
+  \draw[setafina] (ev)  -- (8.4,-5.5);
+
+  % Retorno dos resultados
+  \draw[seta] (8.4,-6.3) -- node[rotulo, above] {modelo, métricas, metadados} (13.2,-6.3);
+  \draw[seta] (13.2,-7.0) -- node[rotulo, above, pos=0.5] {relatório comparativo} (0,-7.0);
+
+\end{tikzpicture}}
+\caption{Sequência operacional. O nó de cálculo nunca executa resolução de
+dependências, instalação ou \emph{download}: consome apenas o ambiente já
+materializado e os dados disponíveis no sistema de arquivos compartilhado, e
+devolve resultados e metadados ao espaço do projeto.}
+\label{fig:slurm}
+\end{figure}

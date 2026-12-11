@@ -90,13 +90,14 @@ flowchart TD
     F --> H["normalize: uint8→float32/255<br/>adiciona canal"]
     G --> H
     H --> I["model.build_cnn<br/>Conv→Pool→Conv→Pool→Dense"]
-    I --> J["warm-up: 20 batches<br/>(compila grafo, inicializa CUDA)"]
-    J --> K["loop de épocas<br/>fit 1 época por vez"]
+    I --> J["warm-up: fit(epochs=1) completo<br/>+ validation_data"]
+    J --> K["fit(epochs=N) único<br/>callback mede cada época"]
     K --> L["registra loss, acc,<br/>val_loss, val_acc, tempo"]
-    L --> M{"última época?"}
-    M -->|não| K
-    M -->|sim| N["model.save(model.keras)"]
-    N --> O["metadata.json<br/>nó, job, TF/CUDA/cuDNN, tempos"]
+    L --> M{"repetição < repeats?"}
+    M -->|sim| O2["reconstrói modelo<br/>mesma semente"]
+    O2 --> J
+    M -->|não| N["agrega: mediana, s, CV"]
+    N --> O["model.save + metadata.json<br/>nó, job, TF/CUDA/cuDNN, tempos"]
     O --> P["history.json + config.json"]
 ```
 

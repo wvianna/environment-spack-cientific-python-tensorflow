@@ -119,28 +119,41 @@ paralelismo e favorecem a GPU; batches mínimos podem tornar a CPU competitiva.
 
 ## 6. Medição de tempo: o que é honesto comparar
 
-`train.py` mede **uma época por vez** com `time.perf_counter()` em volta de um
-`model.fit(epochs=1, ...)`. Vantagens:
+`train.py` mede **um `fit(epochs=N)` contínuo**, com um callback registrando o
+instante de fim de cada época. Vantagens:
 
 - o tempo por época fica registrado, não só o total;
 - a variância entre épocas aparece;
-- um outlier (I/O, contenção) não contamina a média silenciosamente.
+- um outlier (I/O, contenção) não contamina a média silenciosamente;
+- **não há retraçado entre épocas** — o grafo é compilado uma única vez, como no
+  uso real.
+
+Chamar `fit(epochs=1)` em laço parece equivalente, mas não é: o Keras recompila
+a `tf.function` quando o número de passos muda, e a primeira chamada arrastaria
+custo de compilação. O aquecimento usa `fit` completo com `validation_data`
+justamente para traçar as funções de treino **e** de validação antes do
+cronômetro.
 
 O que **não** é medido como tempo de treino:
 
 - import do TensorFlow;
 - download/leitura inicial dos dados;
-- warm-up (registrado à parte em `timing.warmup_seconds`);
+- aquecimento (registrado à parte em `timing.repetitions[].warmup_seconds`);
 - avaliação e inferência.
 
 Sem essa separação, o "speedup" compararia coisas diferentes.
 
-### Speedup
+### Speedup e incerteza
 
 $$S = \frac{T_{CPU}}{T_{GPU}}$$
 
-`S > 1` significa GPU mais rápida. `compare_results.py` calcula com o melhor
-tempo de CPU e o tempo de GPU disponíveis, e mostra a diferença percentual.
+`S > 1` significa GPU mais rápida. `compare_results.py` usa a **mediana** de
+3 repetições para cada lado e propaga a incerteza:
+
+$$\frac{\sigma_S}{S} = \sqrt{\left(\frac{\sigma_{CPU}}{T_{CPU}}\right)^2 + \left(\frac{\sigma_{GPU}}{T_{GPU}}\right)^2}$$
+
+O relatório mostra o intervalo de 95% do speedup. Se ele contiver 1,0×, o ganho
+não é distinguível de ruído amostral.
 
 ## 7. Persistência do modelo
 
@@ -161,7 +174,7 @@ Três evidências independentes, todas em `scripts/check_gpu.py`:
 |---|---|---|
 | GPU visível | `nvidia-smi -L` + `tf.config.list_physical_devices("GPU")` | `CUDA_VISIBLE_DEVICES` vazio |
 | Memória alocada | `tf.config.experimental.get_memory_info("GPU:0")["peak"]` | operações executando em CPU |
-| Utilização > 0 | amostragem de `nvidia-smi --query-gpu=utilization.gpu` durante `train_on_batch` | GPU visível mas ociosa |
+| Utilização > 0 | amostragem de `nvidia-smi --query-gpu=utilization.gpu` durante o treino | GPU visível mas ociosa |
 
 Resultado é `PASS` só com (memória alocada **e** utilização > 0). Caso
 contrário, `INCONCLUSIVO` — nunca `PASS` por suposição.

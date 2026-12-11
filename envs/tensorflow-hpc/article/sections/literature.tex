@@ -1,0 +1,60 @@
+\section{Fundamentação teórica e trabalhos relacionados}
+\label{sec:literature}
+
+\subsection{Gerenciamento de software científico em HPC}
+
+Clusters de HPC acumulam, ao longo de sua vida útil, dezenas de compiladores,
+bibliotecas matemáticas e implementações de MPI, frequentemente em versões
+incompatíveis entre si. O Spack \cite{gamblin2015spack} propõe um modelo em que
+cada combinação de versão, compilador, variante e dependência recebe um
+identificador único (o \emph{hash}), permitindo que múltiplas configurações
+coexistam sem conflito. Dois artefatos sustentam a reprodutibilidade:
+
+\begin{itemize}
+  \item o \textbf{manifesto} (\texttt{spack.yaml}), que declara a intenção ---
+        pacotes, versões, variantes e dependências externas;
+  \item o \textbf{\emph{lock}} (\texttt{spack.lock}), que registra a decisão
+        concretizada, isto é, o grafo exato de dependências resolvido.
+\end{itemize}
+
+A distinção importa: o manifesto descreve o que se deseja; o \emph{lock}
+descreve o que foi efetivamente escolhido. Versionar apenas o primeiro deixa a
+reprodução sujeita a mudanças no repositório de pacotes.
+
+\subsection{Execução de cargas de aprendizado profundo em clusters}
+
+TensorFlow \cite{abadi2016tensorflow} organiza a computação em um grafo de
+operações sobre tensores e delega a execução a dispositivos disponíveis,
+selecionando \emph{kernels} otimizados para CPU ou GPU. A camada de alto nível
+Keras fornece abstrações de camadas, treinamento e persistência que reduzem o
+custo de implementação.
+
+A literatura inicial sobre aceleradores em aprendizado profundo relata ganhos
+expressivos, mas em regimes computacionais distintos do presente estudo. Coates
+\emph{et al.} \cite{coates2013cots} compararam \emph{clusters} de GPUs de
+prateleira e máquinas multinúcleo, evidenciando que o ganho depende do volume de
+dados e da topologia de comunicação; Krizhevsky \emph{et al.}
+\cite{krizhevsky2012imagenet} obtiveram sua aceleração em uma rede com cerca de
+60 milhões de parâmetros e mais de um milhão de imagens. Modelos pequenos, com
+poucas centenas de milhares de parâmetros e conjuntos de dezenas de milhares de
+amostras, situam-se em outro regime, no qual o custo fixo por passo e a
+transferência de dados pesam proporcionalmente mais.
+
+\subsection{Métricas e integridade de medição}
+
+A proposta DAWNBench \cite{coleman2019dawnbench} argumenta que comparações de
+desempenho em aprendizado profundo devem ser expressas em métricas de ponta a
+ponta --- como tempo até atingir determinada acurácia --- e não em taxas de
+operações isoladas, porque o desempenho agregado depende de dados, otimizador e
+critério de convergência. O presente trabalho adota essa perspectiva ao medir o
+tempo total de treinamento com o mesmo conjunto de dados, arquitetura e
+hiperparâmetros nos três cenários, mas restringe o escopo ao tempo de
+treinamento, excluindo explicitamente importação de bibliotecas, leitura de
+dados e aquecimento.
+
+A prática de repetir medições e reportar dispersão é elementar em
+metrologia \cite{montgomery2018applied}, porém incomum em relatos informais de
+\emph{speedup}. Uma única execução não permite distinguir uma diferença real de
+um efeito de contenção do nó compartilhado. Este trabalho adota três repetições
+por cenário, o mínimo necessário para estimar um desvio padrão amostral, e
+reporta intervalo de confiança em vez de um valor pontual.

@@ -1,0 +1,21 @@
+# Artefatos de compilação LaTeX
+*.aux
+*.log
+*.out
+*.toc
+*.lof
+*.lot
+*.bcf
+*.run.xml
+*.bbl
+*.blg
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.nav
+*.snm
+*.vrb
+
+# Artefatos de build: o PDF é regenerável a partir do .tex
+build/
+build/*.pdf

@@ -1,0 +1,101 @@
+\section{Discussão}
+\label{sec:discussion}
+
+\subsection{Interpretação do ganho}
+
+O \emph{speedup} de $4{,}12\times$ é inequívoco em termos estatísticos: o
+intervalo de confiança de 95\% sequer se aproxima da paridade. Ao mesmo tempo, o
+valor é modesto quando comparado aos relatos da literatura
+\cite{krizhevsky2012imagenet,coates2013cots}. Essa diferença não indica
+configuração inadequada; decorre do regime computacional.
+
+Três fatores explicam o teto observado. O modelo tem 225 mil parâmetros
+treináveis, três ordens de grandeza abaixo de redes de referência em
+reconhecimento de imagens em larga escala. Cada época compreende 391 passos, o
+que significa que o custo fixo de lançamento de cada passo tem peso proporcional
+elevado. Por fim, o conjunto de dados ocupa cerca de 11 MB, e a transferência
+inicial para a memória do acelerador é proporcionalmente significativa para um
+treinamento de poucos segundos. Em modelos e conjuntos maiores, o custo fixo se
+amortiza e o ganho tende a crescer --- o que a literatura reporta e este trabalho
+não contradiz, apenas delimita.
+
+\subsection{O par no mesmo nó como controle}
+
+A diferença entre $3{,}96\times$ (A--C) e $4{,}12\times$ (B--C) pode parecer
+pequena, mas sua origem é informativa: o nó de CPU é cerca de $4\%$ mais rápido
+que o nó da GPU quando ambos executam em CPU. Um estudo que comparasse apenas uma
+máquina de CPU com uma máquina de GPU atribuiria essa diferença ao dispositivo.
+Em sentido oposto, se o nó da GPU fosse mais rápido em CPU, o ganho do acelerador
+seria superestimado. O terceiro cenário, portanto, não é redundante: é o que
+permite afirmar que o número medido pertence ao dispositivo.
+
+\subsection{Efeito das falhas corrigidas}
+
+As duas falhas metodológicas detectadas --- sobrecarga de \emph{threads} e
+aquecimento incompleto --- têm efeitos de sinais opostos, o que torna sua
+combinação particularmente enganosa. A sobrecarga de \emph{threads} penaliza o
+cenário de CPU do nó da GPU, inflando o \emph{speedup}; o aquecimento incompleto
+penaliza o cenário de GPU, reduzindo o \emph{speedup}. Na primeira rodada, ambos
+estavam presentes e o resultado final ($2{,}41\times$) era, por coincidência,
+plausível. A ausência de repetições foi o que impediu identificar o problema:
+sem dispersão medida, não havia como distinguir um valor baixo de um valor
+instável.
+
+Esse episódio sustenta um argumento metodológico: em medição de desempenho, a
+plausibilidade do número não é evidência de sua validade. Registros de
+configuração efetiva --- número de \emph{threads}, presença do dispositivo,
+origem dos parâmetros --- são o que permite auditar a medição depois. No presente
+trabalho, a inconsistência foi descoberta não por suspeita sobre o valor, mas por
+inspeção do arquivo de contexto gravado por cada \emph{job}.
+
+\subsection{Reprodutibilidade}
+
+O ambiente é reproduzível em dois níveis complementares. A base científica é
+fixada pelo \emph{lock} do Spack, que registra a decisão de dependências; o
+TensorFlow é fixado por um arquivo de versões exatas com 45 pacotes. A fixação da
+versão de Keras em 3.6.0 foi deliberada: versões posteriores exigem NumPy 2 para
+serializar o modelo, e o NumPy fornecido pela árvore do Spack é 1.26.4. Adotar a
+versão mais recente teria exigido substituir o NumPy científico, com risco de
+incompatibilidade nas bibliotecas compiladas.
+
+Cada execução grava um arquivo de metadados com nó, identificador do \emph{job},
+partição, dispositivo, versões de \emph{framework} e de bibliotecas CUDA,
+número de \emph{threads} e respectiva origem, hiperparâmetros e tempos por
+repetição. Sem esse conjunto, um tempo registrado não é comparável com outro;
+com ele, a auditoria é possível meses depois.
+
+\subsection{Limitações}
+
+\begin{enumerate}
+  \item \textbf{Tamanho da amostra.} Três repetições constituem o mínimo para
+        estimar um desvio padrão amostral, não uma amostra robusta. Os
+        intervalos de confiança reportados são, por construção, largos. Mediante
+        custo de fila, repetições adicionais reduziriam a incerteza na proporção
+        de $1/\sqrt{n}$.
+  \item \textbf{Contenção.} Os nós são compartilhados com outros usuários, e o
+        grau de ocupação não é controlável. A mediana e o coeficiente de
+        variação quantificam o efeito, mas não o eliminam.
+  \item \textbf{Época adicional.} O aquecimento treina uma época completa que é
+        descartada do tempo e das métricas. O modelo efetivamente percorre seis
+        épocas, e não cinco. Como todos os cenários fazem o mesmo, a comparação
+        permanece simétrica, mas o tempo reportado não corresponde a um
+        treinamento de cinco épocas a partir de pesos aleatórios.
+  \item \textbf{Escopo do tempo medido.} Mede-se treinamento, excluindo
+        importação de bibliotecas, leitura de dados e avaliação. Essa escolha
+        maximiza a comparabilidade interna, mas não representa o custo total de
+        uma aplicação.
+  \item \textbf{Generalização.} Os resultados valem para esta arquitetura, este
+        conjunto e este \emph{hardware}. Não devem ser extrapolados para outros
+        modelos sem nova medição.
+\end{enumerate}
+
+\subsection{Implicações práticas}
+
+Para quem opera ambientes de aprendizado profundo em clusters acadêmicos, três
+recomendações decorrem diretamente dos resultados. Primeiro, ao submeter
+\emph{jobs}, derivar o paralelismo da alocação, nunca do ambiente do \emph{shell}
+de submissão. Segundo, aquecer com a mesma chamada que será medida, incluindo o
+conjunto de validação, e verificar empiricamente que a primeira época não se
+destaca das demais. Terceiro, executar o cenário de CPU no mesmo nó da GPU
+sempre que possível: o custo é um \emph{job} adicional de poucos minutos, e o
+benefício é poder atribuir a diferença ao dispositivo.

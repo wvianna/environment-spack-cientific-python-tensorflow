@@ -1,0 +1,59 @@
+\section{Introdução}
+\label{sec:intro}
+
+O aprendizado profundo consolidou-se como ferramenta central em aplicações
+científicas e industriais que envolvem reconhecimento de padrões em imagens,
+sinais e séries temporais \cite{lecun2015deep}. Esse avanço, porém, apoia-se em
+carga computacional intensiva: o treinamento de redes neurais convolucionais
+demanda bilhões de operações de multiplicação e acumulação, o que motivou a
+migração dessas cargas de trabalho para aceleradores gráficos
+\cite{krizhevsky2012imagenet,coates2013cots}.
+
+Em clusters de computação de alto desempenho (HPC), a comparação entre CPU e GPU
+tornou-se rotina em relatórios técnicos e em disciplinas de pós-graduação. Parte
+expressiva dessas comparações, entretanto, é apresentada sem o controle das
+variáveis que determinam o tempo medido: número de \emph{threads} efetivamente
+usado, volume de dados, época contabilizada, biblioteca de álgebra linear
+empregada, versão do \emph{framework} e grau de contenção do nó. Quando esses
+fatores variam entre execuções, o \emph{speedup} reportado deixa de medir o
+dispositivo e passa a medir o experimento.
+
+Há ainda uma lacuna específica de \emph{reprodutibilidade}: ambientes de
+aprendizado profundo instalados manualmente em clusters raramente são
+declaráveis. Sem um registro da decisão de instalação, a mesma receita não é
+reproduzível meses depois, quando versões de compilador, bibliotecas CUDA e
+dependências Python tenham mudado. Gerenciadores de pacotes para HPC, como o
+Spack \cite{gamblin2015spack}, foram concebidos para resolver exatamente esse
+problema, mas seu uso com \emph{frameworks} de aprendizado profundo ainda é
+pouco documentado na literatura aplicada.
+
+Este artigo aborda as duas questões de forma conjunta. O objetivo é construir um
+ambiente reproduzível para TensorFlow \cite{abadi2016tensorflow} em um cluster
+HPC gerenciado por Slurm \cite{yoo2003slurm} e, sobre esse ambiente, executar uma
+comparação CPU--GPU cujo desenho experimental permita atribuir a diferença de
+tempo ao dispositivo. As contribuições são:
+
+\begin{enumerate}
+  \item um procedimento de construção de ambiente que parte de inventário
+        somente leitura da infraestrutura, reutiliza instalações existentes e
+        não escreve em árvores institucionais, documentado por manifesto e
+        \emph{lock} do Spack;
+  \item um protocolo de medição com três cenários --- CPU em nó de CPU, CPU no
+        nó da GPU e GPU no nó da GPU ---, no qual o par no mesmo nó físico isola
+        o efeito do dispositivo da diferença de hardware entre máquinas;
+  \item um tratamento estatístico explícito, com três repetições por cenário,
+        mediana, desvio padrão amostral, coeficiente de variação, intervalo de
+        confiança de 95\% e propagação de incerteza no \emph{speedup};
+  \item o registro de duas falhas metodológicas encontradas durante a
+        execução --- sobrecarga de \emph{threads} herdada do ambiente de
+        submissão e aquecimento que não compilava a função de validação --- e
+        das correções que as eliminaram.
+\end{enumerate}
+
+O restante do artigo está organizado como segue. A
+Seção~\ref{sec:literature} discute os fundamentos e os trabalhos relacionados.
+A Seção~\ref{sec:method} descreve a infraestrutura, a construção do ambiente, a
+ferramenta de automação utilizada, o estudo de caso e o protocolo de medição. A
+Seção~\ref{sec:results} apresenta os resultados. A
+Seção~\ref{sec:discussion} interpreta os achados e discute limitações. A
+Seção~\ref{sec:conclusion} conclui.

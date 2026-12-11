@@ -64,10 +64,17 @@ unset _nvidia_site
 # --------------------------------------------------------------------------- #
 # 4. Threads e verbosidade
 # --------------------------------------------------------------------------- #
-# Default: todas as CPUs alocadas pelo Slurm; permite comparação controlada.
-export OMP_NUM_THREADS="${OMP_NUM_THREADS:-${SLURM_CPUS_PER_TASK:-$(nproc)}}"
-export TF_NUM_INTRAOP_THREADS="${TF_NUM_INTRAOP_THREADS:-$OMP_NUM_THREADS}"
-export TF_NUM_INTEROP_THREADS="${TF_NUM_INTEROP_THREADS:-2}"
+# Dentro de uma alocação Slurm, o número de threads DEVE vir da alocação, não
+# do shell que submeteu. `sbatch` exporta o ambiente do usuário por padrão, e um
+# OMP_NUM_THREADS=64 herdado de um `source` no nó de login sobrecarregaria um job
+# de 8 CPUs (oversubscription), invalidando a medição.
+if [[ -n "${SLURM_CPUS_PER_TASK:-}" ]]; then
+  export OMP_NUM_THREADS="${TF_HPC_FORCE_THREADS:-$SLURM_CPUS_PER_TASK}"
+else
+  export OMP_NUM_THREADS="${TF_HPC_FORCE_THREADS:-${OMP_NUM_THREADS:-$(nproc)}}"
+fi
+export TF_NUM_INTRAOP_THREADS="${TF_HPC_FORCE_THREADS:-$OMP_NUM_THREADS}"
+export TF_NUM_INTEROP_THREADS="${TF_HPC_FORCE_THREADS:-2}"
 export TF_CPP_MIN_LOG_LEVEL="${TF_CPP_MIN_LOG_LEVEL:-2}"
 # Impede a criação de threads extras do OpenMP aninhadas.
 export KMP_BLOCKTIME="${KMP_BLOCKTIME:-0}"
@@ -75,3 +82,6 @@ export KMP_BLOCKTIME="${KMP_BLOCKTIME:-0}"
 echo "[env] root=$TF_HPC_ROOT"
 echo "[env] python=$("$VENV_PY" -V 2>&1)"
 echo "[env] OMP_NUM_THREADS=$OMP_NUM_THREADS TF_INTRA=$TF_NUM_INTRAOP_THREADS"
+if [[ -n "${SLURM_CPUS_PER_TASK:-}" ]]; then
+  echo "[env] alocação Slurm: job=$SLURM_JOB_ID cpus/task=$SLURM_CPUS_PER_TASK"
+fi
